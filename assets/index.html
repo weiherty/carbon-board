@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f13">
+<meta name="color-scheme" content="dark light">
+<title>碳榜 · Carbon League</title>
+<script>
+(function () {
+  var dark = true, lang = 'zh';
+  try {
+    var st = JSON.parse(localStorage.getItem('cl_settings_v1') || '{}') || {};
+    var mode = st.theme === 'light' || st.theme === 'dark' ? st.theme : 'system';
+    dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var lm = st.lang === 'zh' || st.lang === 'zh-Hant' || st.lang === 'en' ? st.lang : 'system';
+    var nav = navigator.language || (navigator.languages && navigator.languages[0]) || 'zh-CN';
+    var navLow = String(nav).toLowerCase();
+    var sys = 'en';
+    if (navLow.indexOf('zh') === 0) {
+      sys = /^zh-(hant|tw|hk|mo)/.test(navLow) ? 'zh-Hant' : 'zh';
+      if (sys === 'zh' && navigator.languages) {
+        for (var li = 0; li < navigator.languages.length; li++) {
+          if (/^zh-(hant|tw|hk|mo)/.test(String(navigator.languages[li]).toLowerCase())) { sys = 'zh-Hant'; break; }
+        }
+      }
+    }
+    lang = lm === 'system' ? sys : lm;
+  } catch (e) {}
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-lang', lang);
+  document.documentElement.lang = lang === 'en' ? 'en' : (lang === 'zh-Hant' ? 'zh-Hant' : 'zh-CN');
+})();
+</script>
+<link rel="stylesheet" href="style.css?v=1.0.17">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg">
+          <path fill="#b2f658" d="M16 1h5v5h-1v3h8v3h3v4h4v10h-4v3h-4v3H9v-3H5v-3H1V16h4v-4h3V9h8z"/>
+          <path fill="#111519" d="M10 15h16v2h2v7h-2v2H10v-2H8v-7h2z"/>
+          <path fill="#b2f658" d="M12 18h4v5h-4zm8 0h4v5h-4z"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-word">CARBON <b>LEAGUE</b></span>
+        <span class="brand-sub">策略成绩看板</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="设置" title="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.23.6.8 1.02 1.44 1.03H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
+      </button>
+      <button id="refreshBtn" class="icon-btn" type="button" aria-label="刷新数据" title="刷新">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></svg>
+      </button>
+      <button id="accountBtn" class="avatar-btn" type="button" aria-label="账号与查询">
+        <span class="avatar-dot" id="avatarDot" data-no-i18n>访</span>
+        <span class="avatar-name" id="avatarName" data-no-i18n>未登录</span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="game-tabs" id="gameTabs" aria-label="切换游戏"></nav>
+
+  <main>
+    <section id="gameHero" class="game-hero" hidden></section>
+
+    <section id="contextBar"></section>
+
+    <section id="summary"></section>
+
+    <div class="list-head" id="listHead" hidden>
+      <span class="list-title" id="listTitle">策略列表</span>
+      <span class="list-meta" id="listMeta"></span>
+      <div class="list-tools">
+        <button class="sort-btn" id="fortnightBtn" type="button">双周榜</button>
+        <button class="sort-btn" id="sortBtn" type="button">排名优先</button>
+      </div>
+    </div>
+
+    <div class="list-search" id="listSearch" hidden>
+      <span class="list-search-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+      </span>
+      <input id="listQuery" type="search" placeholder="搜索策略或作者" aria-label="搜索策略或作者" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      <button type="button" class="list-search-clear" id="listQueryClear" aria-label="清除搜索" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <section id="list" class="list"></section>
+
+    <section id="welcome" hidden></section>
+
+    <footer class="foot" id="foot"></footer>
+  </main>
+</div>
+
+<button id="toTop" class="to-top" type="button" aria-label="回到顶部" title="回到顶部">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
+</button>
+
+<div id="sheetBackdrop" class="backdrop" hidden></div>
+<section id="sheet" class="sheet" role="dialog" aria-modal="true" hidden>
+  <div class="sheet-grip"></div>
+  <div id="sheetContent"></div>
+</section>
+
+<div id="actionDialogBackdrop" class="action-backdrop" hidden></div>
+<section id="actionDialog" class="action-dialog" role="alertdialog" aria-modal="true" aria-labelledby="actionDialogTitle" aria-describedby="actionDialogText" hidden>
+  <div class="action-dialog-title" id="actionDialogTitle"></div>
+  <p class="action-dialog-text" id="actionDialogText"></p>
+  <p class="action-dialog-error" id="actionDialogError" role="alert"></p>
+  <div class="action-dialog-buttons">
+    <button type="button" class="btn ghost small block" id="actionCancelBtn">取消</button>
+    <button type="button" class="btn danger small block" id="actionConfirmBtn">确认</button>
+  </div>
+</section>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="s2t.js?v=1.0.17"></script>
+<script src="i18n.js?v=1.0.17"></script>
+<script src="app.js?v=1.0.17"></script>
+</body>
+</html>
