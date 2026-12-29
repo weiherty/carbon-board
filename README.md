@@ -4,6 +4,11 @@ Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户�
 
 > 非官方客户端，与 Carbon League 官方无关。登录仅用于向官网验证会话，不在本机保存密码；请勿在策略或代码中提交密钥、Cookie 等隐私信息。
 
+## 下载
+
+- 最新版 APK（固定链接，始终指向最新 Release）：[CarbonBoard.apk](https://github.com/weiherty/carbon-board/releases/latest/download/CarbonBoard.apk)
+- 查看所有版本：[Releases](https://github.com/weiherty/carbon-board/releases)
+
 ## 功能
 
 - 三个游戏榜单：捕碳（综合榜 / 轻量榜 / 极速榜）、microRTS、坦克混战
@@ -61,7 +66,7 @@ keytool -genkeypair -keystore "$KEYSTORE_PATH" \
 ./build.sh
 ```
 
-输出文件位于 `dist/CarbonBoard-v1.0.17.apk`。
+输出文件位于 `dist/CarbonBoard-v1.0.17.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
 
 可选环境变量：`ANDROID_HOME`（未设置 `ANDROID_SDK_ROOT` 时使用）、`KEY_ALIAS`、`KEY_PASSWORD`（未设置时与 `KEYSTORE_PASSWORD` 相同）。
 
