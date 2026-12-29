@@ -87,4 +87,6 @@ echo "==> 7/7 apksigner"
   --out "$DIST/$APK_NAME" "$OUT/aligned.apk"
 "$BT/apksigner" verify --verbose "$DIST/$APK_NAME" | head -8
 
-echo "==> DONE: $DIST/$APK_NAME ($(du -h "$DIST/$APK_NAME" | cut -f1))"
+cp -f "$DIST/$APK_NAME" "$DIST/CarbonBoard.apk"
+
+echo "==> DONE: $DIST/$APK_NAME, $DIST/CarbonBoard.apk ($(du -h "$DIST/$APK_NAME" | cut -f1))"
