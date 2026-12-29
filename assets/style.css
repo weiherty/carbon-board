@@ -1495,6 +1495,45 @@ html[data-theme="light"] .portal { color-scheme: dark; }
 .settings-note { margin: 10px 2px 0; font-size: 10.5px; line-height: 1.7; color: var(--muted-3); }
 .settings-actions { display: grid; gap: 8px; margin-top: 16px; }
 .settings-version { font-family: var(--mono); font-size: 11px; }
+.update-row .btn { min-width: 66px; }
+.update-progress { margin-top: 8px; }
+.update-progress[hidden] { display: none; }
+.update-progress-bar {
+  height: 6px; border-radius: 999px; overflow: hidden;
+  background: var(--panel-lo); border: 1px solid var(--line-soft);
+}
+.update-progress-bar i {
+  display: block; height: 100%; width: 0; border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--lime), var(--accent));
+  background-size: 200% 100%;
+  transition: width 0.18s linear;
+  animation: updateShimmer 1.4s linear infinite;
+}
+@keyframes updateShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.update-progress-text { display: block; margin-top: 4px; font-size: 10.5px; color: var(--muted-3); text-align: right; }
+.update-versions {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line-card);
+}
+.update-ver { flex: 1; min-width: 0; }
+.update-ver span { display: block; font-size: 10.5px; color: var(--muted-3); }
+.update-ver b { display: block; margin-top: 3px; font-family: var(--mono); font-size: 15px; color: var(--text); }
+.update-ver.new b { color: var(--accent); }
+.update-ver-arrow { flex: 0 0 auto; font-size: 16px; color: var(--muted-2); }
+.update-meta { margin: 7px 2px 0; font-size: 10.5px; color: var(--muted-3); }
+.update-meta[hidden] { display: none; }
+.update-notes { margin-top: 12px; }
+.update-notes p {
+  margin: 6px 0 0; padding: 10px 12px; max-height: 168px; overflow: auto;
+  border-radius: 12px; background: var(--panel-lo); border: 1px solid var(--line-soft);
+  font-size: 11.5px; line-height: 1.7; color: var(--text-2);
+  white-space: pre-wrap; word-break: break-word;
+}
+.update-sheet-status { margin: 10px 2px 0; font-size: 11px; line-height: 1.6; color: var(--muted-2); }
 @media (max-width: 359px) {
   .settings-options { gap: 4px; }
   .set-opt { height: 38px; font-size: 11px; }

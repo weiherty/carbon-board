@@ -1,6 +1,6 @@
 # 碳榜 CarbonBoard
 
-Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户端。使用原生 WebView 承载前端页面，并通过 Java 桥接实现官网接口请求、头像加载、策略文件选择与策略提交。
+Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户端。使用原生 WebView 承载前端页面，并通过 Java 桥接实现官网接口请求、头像加载、策略文件选择、策略提交，以及从 GitHub Releases 检查更新、下载 APK 并调起系统安装。
 
 > 非官方客户端，与 Carbon League 官方无关。登录仅用于向官网验证会话，不在本机保存密码；请勿在策略或代码中提交密钥、Cookie 等隐私信息。
 
@@ -17,11 +17,13 @@ Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户�
 - 用户头像展示（官网头像索引 + 原生图片缓存）
 - 策略提交：选择 `.py` 文件或粘贴代码，填写名称、说明和公开选项，进入官网评测队列
 - 简体中文、繁體中文、English 三语，以及跟随系统的浅色 / 深色主题
+- 应用内更新：启动时及设置页检查 GitHub 最新 Release，展示更新说明，下载 APK 并调起系统安装器（首次需允许安装未知应用）
+- 适配 Android 17（API 37）：targetSdk 37、minSdk 24，处理 Android 15+ 强制边到边安全区；仅对官网地址关闭证书透明度校验，GitHub 下载保持默认校验
 
 ## 目录结构
 
 ```
-AndroidManifest.xml           Android 清单（minSdk 24 / targetSdk 34）
+AndroidManifest.xml           Android 清单（minSdk 24 / targetSdk 37）
 build.sh                      直接调用 Android SDK 命令行工具的构建脚本
 assets/                       前端页面、样式与脚本
   index.html
@@ -32,8 +34,9 @@ assets/                       前端页面、样式与脚本
   *.webp
 res/                          Android 资源与多语言字符串
 src/com/carbonleague/board/
-  MainActivity.java           WebView 容器、原生 HTTP / 图片 / 文件选择与上传桥
+  MainActivity.java           WebView 容器、原生 HTTP / 图片 / 文件选择与上传桥、GitHub 更新下载与安装桥
   StrategyUpload.java         防机器人挑战求解与 multipart 请求体构造
+  UpdateApkProvider.java      仅向系统安装器暴露已下载 APK 的 FileProvider（ContentProvider）
 test-preview/                 Playwright 前端与交互回归测试（使用官网响应夹具与 Native mock）
 tools/gen_icons.py            生成传统 mipmap 图标的脚本
 ```
@@ -43,7 +46,7 @@ tools/gen_icons.py            生成传统 mipmap 图标的脚本
 环境要求：
 
 - JDK 17
-- Android SDK：`platforms/android-34`、`build-tools/34.0.0`
+- Android SDK：`platforms/android-37.0`、`build-tools/37.0.0`（Android 17 / API 37）
 - Python 3（仅打包 `classes.dex` 的脚本使用）
 - 不需要 Gradle
 
@@ -66,7 +69,7 @@ keytool -genkeypair -keystore "$KEYSTORE_PATH" \
 ./build.sh
 ```
 
-输出文件位于 `dist/CarbonBoard-v1.0.17.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
+输出文件位于 `dist/CarbonBoard-v1.0.18.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
 
 可选环境变量：`ANDROID_HOME`（未设置 `ANDROID_SDK_ROOT` 时使用）、`KEY_ALIAS`、`KEY_PASSWORD`（未设置时与 `KEYSTORE_PASSWORD` 相同）。
 
@@ -86,5 +89,7 @@ python3 test-preview/verify_real.py
 ## 说明
 
 - 页面数据来自 `https://117.72.210.134` 官网接口。
+- 应用内更新优先读取 GitHub API `releases/latest`（获取版本号、更新说明与 APK 信息），API 不可用时回退到 `releases/latest` 重定向；下载地址限定为 `https://github.com/weiherty/carbon-board/releases/...`，下载后校验 ZIP 魔数、包名与版本号，再通过 `FileProvider` 交给系统安装器。
+- Android 17 默认启用证书透明度（CT）。官网证书由内部 CA 签发，因此 `res/xml/network_security_config.xml` 仅对 `117.72.210.134` 关闭 CT，GitHub 连接继续使用系统默认校验。
 - 策略提交前会按官网要求完成 `/api/antibot/challenge` 的 SHA-256 工作量证明，再向 `/api/submit` 发送 `multipart/form-data` 请求。
 - 签名密钥、构建产物、测试截图和官网前端参考资料不纳入版本控制。

@@ -8,12 +8,12 @@ export JAVA_HOME
 export PATH="$JAVA_HOME/bin:$PATH"
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-build/sdk}}"
-BT="$SDK/build-tools/34.0.0"
-ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+BT="$SDK/build-tools/37.0.0"
+ANDROID_JAR="$SDK/platforms/android-37.0/android.jar"
 OUT="$ROOT/build"
 DIST="$ROOT/dist"
-VERSION_NAME="1.0.17"
-VERSION_CODE="18"
+VERSION_NAME="1.0.18"
+VERSION_CODE="19"
 APK_NAME="CarbonBoard-v${VERSION_NAME}.apk"
 
 # 签名配置通过环境变量提供，密钥文件不要提交到仓库：
@@ -50,7 +50,7 @@ echo "==> 2/7 aapt2 link"
   -R "$OUT/res.zip" \
   --java "$OUT/gen" \
   --min-sdk-version 24 \
-  --target-sdk-version 34 \
+  --target-sdk-version 37 \
   --version-code "$VERSION_CODE" \
   --version-name "$VERSION_NAME" \
   --auto-add-overlay

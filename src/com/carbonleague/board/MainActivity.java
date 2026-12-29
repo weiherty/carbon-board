@@ -2,11 +2,15 @@ package com.carbonleague.board;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
@@ -15,9 +19,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -28,13 +35,19 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -62,8 +75,14 @@ import javax.net.ssl.X509TrustManager;
 public class MainActivity extends Activity {
     private static final String TAG = "CarbonBoard";
     private static final String BASE = "https://117.72.210.134";
-    private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) CarbonBoard/1.0.17";
+    private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) CarbonBoard/1.0.18";
     private static final Pattern AVATAR_PATH = Pattern.compile("^/avatars/[0-9a-f]{64}\\.png$");
+    private static final String UPDATE_REPO = "weiherty/carbon-board";
+    private static final String UPDATE_API_URL = "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest";
+    private static final String UPDATE_RELEASE_URL = "https://github.com/" + UPDATE_REPO + "/releases/latest";
+    private static final String UPDATE_APK_URL = "https://github.com/" + UPDATE_REPO + "/releases/latest/download/CarbonBoard.apk";
+    private static final String UPDATE_ASSET_NAME = "CarbonBoard.apk";
+    private static final long UPDATE_MAX_BYTES = 120L * 1024L * 1024L;
     private static final int REQ_PICK_STRATEGY_FILE = 4107;
     private static final long ANTIBOT_TICKET_MAX_AGE_MS = 45000L;
     private static final String PREFS = "carbon_board";
@@ -78,6 +97,10 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, String> results = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> imageResults = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> fileResults = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> updateResults = new ConcurrentHashMap<>();
+    private final Object updateDownloadLock = new Object();
+    private volatile String updateDownloadUrl = UPDATE_APK_URL;
+    private volatile boolean pendingInstallAfterPermission = false;
     private String pendingPickId;
     private final Object selectedFileLock = new Object();
     private String selectedFileHandle;
@@ -120,7 +143,7 @@ public class MainActivity extends Activity {
         ws.setTextZoom(100);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setMediaPlaybackRequiresUserGesture(true);
-        ws.setUserAgentString(ws.getUserAgentString() + " CarbonBoard/1.0.17");
+        ws.setUserAgentString(ws.getUserAgentString() + " CarbonBoard/1.0.18");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -145,6 +168,7 @@ public class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        applyEdgeToEdgeInsets(root);
         applySystemBars(startupDark);
         webView.loadUrl("file:///android_asset/index.html");
     }
@@ -162,6 +186,15 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(bg);
         if (rootView != null) rootView.setBackgroundColor(bg);
         if (webView != null) webView.setBackgroundColor(bg);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+            return;
+        }
         View decor = getWindow().getDecorView();
         int flags = decor.getSystemUiVisibility();
         if (dark) {
@@ -176,6 +209,32 @@ public class MainActivity extends Activity {
             }
         }
         decor.setSystemUiVisibility(flags);
+    }
+
+    /**
+     * Android 15（API 35）起 targetSdk 35+ 会强制边到边显示；Android 17（targetSdk 37）同样适用。
+     * 这里把系统栏 / 刘海 / 输入法占用的区域作为根容器内边距，避免顶栏和底部内容被系统栏遮挡。
+     */
+    private void applyEdgeToEdgeInsets(final FrameLayout root) {
+        if (Build.VERSION.SDK_INT < 35) return;
+        getWindow().setDecorFitsSystemWindows(false);
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            }
+        });
+        root.requestApplyInsets();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumePendingInstallIfAllowed();
     }
 
     @Override
@@ -345,6 +404,8 @@ public class MainActivity extends Activity {
             cachedAntibotTicket = null;
         }
         fileResults.clear();
+        updateResults.clear();
+        pendingInstallAfterPermission = false;
         if (webView != null) {
             webView.removeJavascriptInterface("Native");
         }
@@ -562,6 +623,63 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void checkUpdate(final String id) {
+            if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
+            io.execute(new Runnable() {
+                @Override
+                public void run() {
+                    completeUpdateRequest(id, fetchLatestRelease());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadUpdate(final String id) {
+            if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
+            io.execute(new Runnable() {
+                @Override
+                public void run() {
+                    completeUpdateRequest(id, downloadUpdateApk(id));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void installUpdate(final String id) {
+            if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    String result;
+                    File apk = updateApkFile();
+                    if (!apk.exists() || apk.length() == 0) {
+                        result = updateError("no_file", "安装包尚未下载，请重新下载更新");
+                    } else if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                        pendingInstallAfterPermission = true;
+                        if (openUnknownSourcesSettings()) {
+                            result = updateError("permission_required", "请允许本应用安装未知应用，返回后会自动继续安装");
+                        } else {
+                            pendingInstallAfterPermission = false;
+                            result = updateError("settings_unavailable", "无法打开安装权限设置，请在系统设置中允许安装未知应用");
+                        }
+                    } else if (launchApkInstaller()) {
+                        result = updateInstallStarted();
+                    } else {
+                        result = updateError("install_failed", "无法调起系统安装器，请重试");
+                    }
+                    completeUpdateRequest(id, result);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String takeUpdateResult(String id) {
+            if (id == null) return updateError("bad_id", "更新服务不可用");
+            String s = updateResults.remove(id);
+            return s != null ? s : updateError("no_result", "更新服务不可用");
+        }
+
+        @JavascriptInterface
         public void openUrl(String url) {
             try {
                 if (url != null && url.startsWith("http")) {
@@ -572,6 +690,467 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Log.w(TAG, "openUrl failed", e);
             }
+        }
+    }
+
+    private void completeUpdateRequest(final String id, String result) {
+        updateResults.put(id, result == null ? updateError("unknown", "更新服务异常，请重试") : result);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__nativeUpdateDone && window.__nativeUpdateDone('" + id + "')", null);
+                }
+            }
+        });
+    }
+
+    private void notifyUpdateProgress(final String id, final int percent) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__nativeUpdateProgress && window.__nativeUpdateProgress('"
+                                    + id + "'," + percent + ")", null);
+                }
+            }
+        });
+    }
+
+    private void notifyUpdateEvent(final String event) {
+        if (event == null) return;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__nativeUpdateEvent && window.__nativeUpdateEvent('" + event + "')", null);
+                }
+            }
+        });
+    }
+
+    private static final class NoApkAssetException extends Exception {
+        NoApkAssetException(String message) {
+            super(message);
+        }
+    }
+
+    private String fetchLatestRelease() {
+        try {
+            return fetchLatestReleaseFromApi();
+        } catch (NoApkAssetException e) {
+            Log.w(TAG, "latest release has no APK asset: " + e);
+            return updateError("no_asset", "最新版本暂未提供 APK 下载");
+        } catch (Exception e) {
+            Log.w(TAG, "GitHub API check failed: " + e);
+        }
+        try {
+            return fetchLatestReleaseFromRedirect();
+        } catch (Exception e) {
+            Log.w(TAG, "GitHub release redirect check failed: " + e);
+            return updateError("network", "检查更新失败，请检查网络后重试");
+        }
+    }
+
+    private String fetchLatestReleaseFromApi() throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(UPDATE_API_URL).openConnection();
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(20000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setUseCaches(false);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            int status = conn.getResponseCode();
+            InputStream in = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String text = readAll(in);
+            if (status != 200) throw new Exception("GitHub API HTTP " + status);
+            JSONObject data = new JSONObject(text == null || text.length() == 0 ? "{}" : text);
+            String tag = data.optString("tag_name", "");
+            String latestVersion = normalizeVersion(tag);
+            if (latestVersion.length() == 0) throw new Exception("missing release tag");
+            String htmlUrl = data.optString("html_url", UPDATE_RELEASE_URL);
+            if (htmlUrl.length() == 0 || !htmlUrl.startsWith("https://github.com/" + UPDATE_REPO + "/releases/")) {
+                htmlUrl = UPDATE_RELEASE_URL;
+            }
+            String notes = data.optString("body", "");
+            String publishedAt = data.optString("published_at", "");
+            String assetUrl = "";
+            long apkSize = 0;
+            JSONArray assets = data.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) continue;
+                    String name = asset.optString("name", "");
+                    String url = asset.optString("browser_download_url", "");
+                    if (UPDATE_ASSET_NAME.equals(name)) {
+                        if (isAllowedAssetUrl(url)) {
+                            assetUrl = url;
+                            apkSize = asset.optLong("size", 0);
+                        }
+                        break;
+                    }
+                    if (assetUrl.length() == 0
+                            && name.toLowerCase(Locale.ROOT).endsWith(".apk")
+                            && isAllowedAssetUrl(url)) {
+                        assetUrl = url;
+                        apkSize = asset.optLong("size", 0);
+                    }
+                }
+            }
+            if (assetUrl.length() == 0) throw new NoApkAssetException("missing CarbonBoard.apk");
+            updateDownloadUrl = assetUrl;
+            JSONObject out = new JSONObject();
+            String currentVersion = currentVersionName();
+            out.put("ok", true);
+            out.put("currentVersion", currentVersion);
+            out.put("latestVersion", latestVersion);
+            out.put("tagName", tag == null ? "" : tag.trim());
+            out.put("hasUpdate", compareVersions(latestVersion, currentVersion) > 0);
+            out.put("apkSize", Math.max(0L, apkSize));
+            out.put("htmlUrl", htmlUrl);
+            out.put("notes", notes == null ? "" : notes);
+            out.put("publishedAt", publishedAt == null ? "" : publishedAt);
+            return out.toString();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String fetchLatestReleaseFromRedirect() throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(UPDATE_RELEASE_URL).openConnection();
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(20000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Accept", "text/html");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            int status = conn.getResponseCode();
+            String location = conn.getHeaderField("Location");
+            if (status < 300 || status >= 400 || location == null || location.length() == 0) {
+                throw new Exception("unexpected release redirect HTTP " + status);
+            }
+            if (!location.startsWith("https://github.com/" + UPDATE_REPO + "/releases/tag/")) {
+                throw new Exception("unexpected release redirect target");
+            }
+            int marker = location.indexOf("/releases/tag/");
+            String tag = location.substring(marker + "/releases/tag/".length());
+            int hash = tag.indexOf('#');
+            if (hash >= 0) tag = tag.substring(0, hash);
+            int query = tag.indexOf('?');
+            if (query >= 0) tag = tag.substring(0, query);
+            try {
+                tag = URLDecoder.decode(tag, "UTF-8");
+            } catch (Exception ignored) { }
+            String latestVersion = normalizeVersion(tag);
+            if (latestVersion.length() == 0) throw new Exception("missing release tag");
+            updateDownloadUrl = UPDATE_APK_URL;
+            JSONObject out = new JSONObject();
+            String currentVersion = currentVersionName();
+            out.put("ok", true);
+            out.put("currentVersion", currentVersion);
+            out.put("latestVersion", latestVersion);
+            out.put("tagName", tag);
+            out.put("hasUpdate", compareVersions(latestVersion, currentVersion) > 0);
+            out.put("apkSize", 0);
+            out.put("htmlUrl", UPDATE_RELEASE_URL);
+            out.put("notes", "");
+            out.put("publishedAt", "");
+            return out.toString();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String downloadUpdateApk(String id) {
+        synchronized (updateDownloadLock) {
+            File dir = new File(getFilesDir(), "updates");
+            if (!dir.exists() && !dir.mkdirs()) {
+                return updateError("storage", "设备存储不可用，无法下载更新");
+            }
+            File part = new File(dir, UpdateApkProvider.APK_NAME + ".part");
+            File dest = updateApkFile();
+            if (part.exists()) part.delete();
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            FileOutputStream fos = null;
+            try {
+                String url = updateDownloadUrl;
+                if (!isAllowedAssetUrl(url)) url = UPDATE_APK_URL;
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setUseCaches(false);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept", "application/octet-stream");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                conn.setRequestProperty("User-Agent", USER_AGENT);
+                int status = conn.getResponseCode();
+                if (status != 200) {
+                    return updateError("download_failed", "下载更新失败（HTTP " + status + "）");
+                }
+                long total = conn.getContentLengthLong();
+                if (total > UPDATE_MAX_BYTES) {
+                    return updateError("too_large", "安装包超过 120 MB，已取消下载");
+                }
+                in = conn.getInputStream();
+                fos = new FileOutputStream(part);
+                byte[] buf = new byte[16384];
+                long done = 0;
+                int n;
+                int lastPct = -1;
+                long lastNotify = 0;
+                while ((n = in.read(buf)) > 0) {
+                    done += n;
+                    if (done > UPDATE_MAX_BYTES) {
+                        closeQuietly(fos);
+                        fos = null;
+                        return updateError("too_large", "安装包超过 120 MB，已取消下载");
+                    }
+                    fos.write(buf, 0, n);
+                    if (total > 0) {
+                        int pct = (int) Math.min(100L, done * 100L / total);
+                        long now = SystemClock.elapsedRealtime();
+                        if (pct != lastPct && (pct == 100 || now - lastNotify >= 150L)) {
+                            notifyUpdateProgress(id, pct);
+                            lastPct = pct;
+                            lastNotify = now;
+                        }
+                    }
+                }
+                fos.flush();
+                closeQuietly(fos);
+                fos = null;
+                closeQuietly(in);
+                in = null;
+                if (done < 1024 || !isZipApk(part)) {
+                    return updateError("invalid_apk", "下载的安装包校验失败，请重试");
+                }
+                PackageInfo archive;
+                try {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        archive = getPackageManager().getPackageArchiveInfo(
+                                part.getAbsolutePath(), PackageManager.PackageInfoFlags.of(0));
+                    } else {
+                        archive = getPackageManager().getPackageArchiveInfo(part.getAbsolutePath(), 0);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "parse update apk failed", e);
+                    archive = null;
+                }
+                if (archive == null || archive.packageName == null
+                        || !getPackageName().equals(archive.packageName)) {
+                    return updateError("invalid_apk", "下载的安装包校验失败，请重试");
+                }
+                long archiveCode = Build.VERSION.SDK_INT >= 28
+                        ? archive.getLongVersionCode() : archive.versionCode;
+                if (archiveCode <= currentVersionCode()) {
+                    return updateError("invalid_apk", "下载的安装包版本无效，请重试");
+                }
+                if (dest.exists() && !dest.delete()) {
+                    return updateError("storage", "无法替换旧的安装包，请重试");
+                }
+                boolean saved = part.renameTo(dest);
+                if (!saved) {
+                    saved = copyFile(part, dest);
+                    if (saved) part.delete();
+                }
+                if (!saved) {
+                    return updateError("storage", "无法保存安装包，请重试");
+                }
+                notifyUpdateProgress(id, 100);
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("size", dest.length());
+                out.put("version", archive.versionName == null ? "" : archive.versionName);
+                return out.toString();
+            } catch (Exception e) {
+                Log.w(TAG, "download update failed: " + e);
+                return updateError("network", "下载更新失败，请检查网络后重试");
+            } finally {
+                closeQuietly(fos);
+                closeQuietly(in);
+                if (conn != null) conn.disconnect();
+                if (part.exists()) part.delete();
+            }
+        }
+    }
+
+    private File updateApkFile() {
+        return new File(new File(getFilesDir(), "updates"), UpdateApkProvider.APK_NAME);
+    }
+
+    private static boolean isAllowedAssetUrl(String url) {
+        if (url == null) return false;
+        if (!url.startsWith("https://github.com/" + UPDATE_REPO + "/releases/download/")) return false;
+        return !url.contains("..") && !url.contains("\n") && !url.contains("\r");
+    }
+
+    private static boolean isZipApk(File file) {
+        FileInputStream fis = null;
+        try {
+            fis = new FileInputStream(file);
+            byte[] h = new byte[4];
+            if (fis.read(h) != 4) return false;
+            return h[0] == 'P' && h[1] == 'K' && (h[2] == 3 || h[2] == 5 || h[2] == 7);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            closeQuietly(fis);
+        }
+    }
+
+    private static boolean copyFile(File src, File dest) {
+        FileInputStream fis = null;
+        FileOutputStream fos = null;
+        try {
+            fis = new FileInputStream(src);
+            fos = new FileOutputStream(dest);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.flush();
+            return true;
+        } catch (Exception e) {
+            if (dest.exists()) dest.delete();
+            return false;
+        } finally {
+            closeQuietly(fis);
+            closeQuietly(fos);
+        }
+    }
+
+    private static void closeQuietly(Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (Exception ignored) { }
+    }
+
+    private long currentVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info.versionName != null && info.versionName.length() > 0) return info.versionName;
+        } catch (Exception e) {
+            Log.w(TAG, "read current version failed", e);
+        }
+        return "1.0.18";
+    }
+
+    private static String normalizeVersion(String tag) {
+        if (tag == null) return "";
+        java.util.regex.Matcher m = Pattern.compile("(\\d+(?:\\.\\d+)*)").matcher(tag.trim());
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static int compareVersions(String left, String right) {
+        String[] a = left == null ? new String[0] : left.split("\\.");
+        String[] b = right == null ? new String[0] : right.split("\\.");
+        int n = Math.max(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int av = i < a.length ? parseLeadingInt(a[i]) : 0;
+            int bv = i < b.length ? parseLeadingInt(b[i]) : 0;
+            if (av != bv) return av < bv ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private static int parseLeadingInt(String s) {
+        if (s == null) return 0;
+        int i = 0;
+        while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+        if (i == 0) return 0;
+        try {
+            return Integer.parseInt(s.substring(0, i));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void resumePendingInstallIfAllowed() {
+        if (!pendingInstallAfterPermission) return;
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) return;
+        pendingInstallAfterPermission = false;
+        if (launchApkInstaller()) notifyUpdateEvent("installer");
+        else notifyUpdateEvent("install_error");
+    }
+
+    private boolean openUnknownSourcesSettings() {
+        if (Build.VERSION.SDK_INT < 26) return true;
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "open unknown sources settings failed", e);
+            try {
+                startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+                return true;
+            } catch (Exception e2) {
+                Log.w(TAG, "open security settings failed", e2);
+                return false;
+            }
+        }
+    }
+
+    private boolean launchApkInstaller() {
+        File apk = updateApkFile();
+        if (!apk.exists() || apk.length() == 0) return false;
+        try {
+            Uri uri = UpdateApkProvider.uriFor(this);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.setClipData(ClipData.newRawUri("apk", uri));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "launch apk installer failed", e);
+            return false;
+        }
+    }
+
+    private static String updateError(String code, String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", false);
+            obj.put("code", code == null ? "unknown" : code);
+            if (message != null) obj.put("message", message);
+            return obj.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"code\":\"unknown\"}";
+        }
+    }
+
+    private static String updateInstallStarted() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", true);
+            obj.put("installer", true);
+            return obj.toString();
+        } catch (Exception e) {
+            return "{\"ok\":true,\"installer\":true}";
         }
     }
 

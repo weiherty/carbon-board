@@ -155,7 +155,7 @@
   };
 
   /* ---------------- settings / i18n / theme ---------------- */
-  var APP_VERSION = '1.0.17';
+  var APP_VERSION = '1.0.18';
   var SETTINGS_KEY = 'cl_settings_v1';
 
   function readSettings() {
@@ -353,6 +353,7 @@
     else if (kind === 'career' && careerState) paintCareerSheet();
     else if (kind === 'fortnight' && fortnightState) paintFortnightSheet(false);
     else if (kind === 'submit' && submitState) paintSubmitDynamic();
+    else if (kind === 'update') paintUpdateUI();
     var nsh = $('sheet');
     if (nsh && kind) nsh.scrollTop = top;
   }
@@ -4527,6 +4528,463 @@
     tankRankMem = {};
   }
 
+  /* ---------------- GitHub 更新 ---------------- */
+  var updateState = {
+    status: 'idle', // idle | checking | latest | available | downloading | ready | permission_required | install_prompted | error
+    info: null,
+    progress: -1,
+    errorCode: '',
+    errorMessage: '',
+    retryAction: 'check',
+    autoChecked: false
+  };
+  var updateSeq = 0;
+  var updatePending = {};
+
+  function hasUpdateBridge() {
+    return typeof window.Native !== 'undefined' && window.Native &&
+      typeof window.Native.checkUpdate === 'function' &&
+      typeof window.Native.downloadUpdate === 'function' &&
+      typeof window.Native.installUpdate === 'function' &&
+      typeof window.Native.takeUpdateResult === 'function';
+  }
+
+  function nativeUpdateCall(method, onProgress) {
+    return new Promise(function (resolve, reject) {
+      if (!hasUpdateBridge()) {
+        reject({ ok: false, code: 'no_bridge' });
+        return;
+      }
+      var id = 'u' + (++updateSeq);
+      updatePending[id] = { resolve: resolve, onProgress: onProgress };
+      try {
+        if (method === 'checkUpdate') window.Native.checkUpdate(id);
+        else if (method === 'downloadUpdate') window.Native.downloadUpdate(id);
+        else if (method === 'installUpdate') window.Native.installUpdate(id);
+        else throw new Error('unsupported update method');
+      } catch (e) {
+        delete updatePending[id];
+        reject({ ok: false, code: 'no_bridge' });
+      }
+    });
+  }
+
+  window.__nativeUpdateProgress = function (id, pct) {
+    var p = updatePending[id];
+    if (!p || typeof p.onProgress !== 'function') return;
+    var n = Number(pct);
+    if (isFinite(n)) p.onProgress(Math.max(0, Math.min(100, Math.round(n))));
+  };
+
+  window.__nativeUpdateDone = function (id) {
+    var p = updatePending[id];
+    if (!p) return;
+    delete updatePending[id];
+    var raw = '';
+    try { raw = window.Native.takeUpdateResult(id); } catch (e) { raw = ''; }
+    var result = null;
+    try { result = JSON.parse(raw || '{}'); } catch (e) { result = null; }
+    if (!result || typeof result !== 'object') result = { ok: false, code: 'parse' };
+    p.resolve(result);
+  };
+
+  window.__nativeUpdateEvent = function (event) {
+    if (event === 'installer') {
+      if (updateState.status === 'permission_required' || updateState.status === 'ready') {
+        updateState.status = 'install_prompted';
+        paintUpdateUI();
+      }
+    } else if (event === 'install_error') {
+      updateState.status = 'error';
+      updateState.errorCode = 'install_failed';
+      updateState.retryAction = 'install';
+      paintUpdateUI();
+    }
+  };
+
+  function normalizeUpdateError(err) {
+    if (err && typeof err === 'object' && err.code) return err;
+    return { ok: false, code: 'unknown', message: (err && err.message) ? err.message : '' };
+  }
+
+  function fmtUpdateSize(bytes) {
+    var n = Number(bytes) || 0;
+    if (n <= 0) return '';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+    return n + ' B';
+  }
+
+  function updateProgressPercent() {
+    if (updateState.progress < 0) return 0;
+    return Math.max(0, Math.min(100, Math.round(updateState.progress)));
+  }
+
+  function updateErrorText() {
+    var messages = {
+      no_bridge: '请在碳榜 App 内检查更新',
+      network: '检查更新失败，请检查网络后重试',
+      no_asset: '最新版本暂未提供 APK 下载',
+      download_failed: '下载更新失败，请检查网络后重试',
+      too_large: '安装包超过 120 MB，已取消下载',
+      invalid_apk: '下载的安装包校验失败，请重试',
+      permission_required: '请在系统设置中允许本应用安装未知应用，返回后自动继续安装',
+      settings_unavailable: '无法打开安装权限设置，请在系统设置中允许安装未知应用',
+      install_failed: '无法调起系统安装器，请重试',
+      no_file: '安装包尚未下载，请重新下载',
+      storage: '设备存储不可用，无法下载更新',
+      parse: '更新信息解析失败，请稍后重试',
+      bad_id: '更新服务异常，请重试',
+      no_result: '更新服务异常，请重试',
+      unknown: '检查更新失败，请稍后重试'
+    };
+    if (messages[updateState.errorCode]) return messages[updateState.errorCode];
+    if (updateState.errorMessage) return updateState.errorMessage;
+    return '检查更新失败，请稍后重试';
+  }
+
+  function updateStatusText() {
+    var s = updateState.status;
+    var info = updateState.info;
+    if (s === 'checking') return '正在检查 GitHub 最新版本…';
+    if (s === 'downloading') {
+      if (!info) return '正在下载更新…';
+      if (updateState.progress >= 0) return '正在下载 v' + info.latestVersion + ' · ' + updateProgressPercent() + '%';
+      return '正在下载 v' + info.latestVersion + '…';
+    }
+    if (s === 'latest') return '已是最新版本 v' + APP_VERSION;
+    if (s === 'available' && info) {
+      var size = fmtUpdateSize(info.apkSize);
+      return '发现新版本 v' + info.latestVersion + (size ? ' · ' + size : '');
+    }
+    if (s === 'ready' && info) return '下载完成，准备安装 v' + info.latestVersion;
+    if (s === 'permission_required') return '请在系统设置中允许本应用安装未知应用，返回后自动继续安装';
+    if (s === 'install_prompted') return '已调起系统安装器，请按提示完成安装';
+    if (s === 'error') return updateErrorText();
+    return '当前 v' + APP_VERSION + ' · 从 GitHub Releases 检查更新';
+  }
+
+  function updateBusy() {
+    return updateState.status === 'checking' || updateState.status === 'downloading';
+  }
+
+  function updateButtonValue() {
+    var s = updateState.status;
+    if (s === 'available') return 'download-update';
+    if (s === 'error') {
+      if (updateState.retryAction === 'download') return 'download-update';
+      if (updateState.retryAction === 'install') return 'install-update';
+      return 'check-update';
+    }
+    if (s === 'ready' || s === 'permission_required' || s === 'install_prompted') return 'install-update';
+    return 'check-update';
+  }
+
+  function updateSheetButtonText() {
+    var s = updateState.status;
+    if (s === 'available') return '下载并安装';
+    if (s === 'checking') return '检查中…';
+    if (s === 'downloading') return '下载中…';
+    if (s === 'latest') return '已是最新版本';
+    if (s === 'ready') return '安装更新';
+    if (s === 'permission_required') return '去授权';
+    if (s === 'install_prompted') return '重新安装';
+    if (s === 'error') return '重试';
+    return '检查更新';
+  }
+
+  function updateSheetButtonDisabled() {
+    return updateBusy() || updateState.status === 'latest';
+  }
+
+  function settingsUpdateButtonText() {
+    var s = updateState.status;
+    if (s === 'available') return '查看更新';
+    if (s === 'checking') return '检查中…';
+    if (s === 'downloading') return '下载中…';
+    if (s === 'ready') return '安装更新';
+    if (s === 'permission_required') return '去授权';
+    if (s === 'install_prompted') return '重新安装';
+    if (s === 'error') return '重试';
+    return '检查更新';
+  }
+
+  function settingsUpdateButtonValue() {
+    var s = updateState.status;
+    if (s === 'available') return 'show-update';
+    if (s === 'error') return updateButtonValue();
+    if (s === 'ready' || s === 'permission_required' || s === 'install_prompted') return 'install-update';
+    return 'check-update';
+  }
+
+  function settingsUpdateDisabled() {
+    return updateBusy();
+  }
+
+  function updateSheetMetaText() {
+    var info = updateState.info;
+    if (!info) return '';
+    var bits = [];
+    var size = fmtUpdateSize(info.apkSize);
+    if (size) bits.push(size);
+    var d = String(info.publishedAt || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) bits.push(d);
+    return bits.join(' · ');
+  }
+
+  function updateSheetHtml() {
+    var info = updateState.info || {};
+    var notes = String(info.notes || '').trim();
+    var meta = updateSheetMetaText();
+    return '<div class="sheet-head">' +
+        '<div><h2>发现新版本</h2><div class="sub">GitHub Releases · CarbonBoard v' + esc(info.latestVersion || '') + '</div></div>' +
+        '<button type="button" class="icon-btn sheet-close" data-act="close" aria-label="关闭">' + ICONS.close + '</button>' +
+      '</div>' +
+      '<div class="update-versions">' +
+        '<div class="update-ver"><span>当前版本</span><b>v' + esc(APP_VERSION) + '</b></div>' +
+        '<div class="update-ver-arrow">→</div>' +
+        '<div class="update-ver new"><span>最新版本</span><b>v' + esc(info.latestVersion || '') + '</b></div>' +
+      '</div>' +
+      '<div class="update-meta" id="updateSheetMeta"' + (meta ? '' : ' hidden') + '>' + esc(meta) + '</div>' +
+      (notes ? '<div class="update-notes"><div class="section-label">更新内容</div><p data-no-i18n>' + esc(notes) + '</p></div>' : '') +
+      '<div class="update-progress" id="updateSheetProgress"' + (updateState.status === 'downloading' ? '' : ' hidden') + '>' +
+        '<div class="update-progress-bar"><i id="updateSheetProgressFill"></i></div>' +
+        '<span class="update-progress-text" id="updateSheetProgressText"></span>' +
+      '</div>' +
+      '<p class="update-sheet-status" id="updateSheetStatus"></p>' +
+      '<div class="sheet-actions">' +
+        '<button type="button" class="btn primary block" id="updateSheetPrimary" data-setting="action" data-value="' + updateButtonValue() + '">' + esc(updateSheetButtonText()) + '</button>' +
+        '<button type="button" class="btn ghost block" data-act="close">稍后再说</button>' +
+      '</div>' +
+      '<p class="settings-note">将从 GitHub Releases 下载 APK，下载完成后由系统安装器确认安装；首次可能需要允许本应用安装未知应用。</p>';
+  }
+
+  function renderUpdateSheet() {
+    if (!updateState.info) return;
+    openSheet(updateSheetHtml(), null, 'update');
+    paintUpdateUI();
+  }
+
+  function setUpdateText(id, text) {
+    var el = $(id);
+    if (!el) return;
+    var next = trText(text);
+    if (el.textContent !== next) el.textContent = next;
+  }
+
+  function paintUpdateUI() {
+    var statusText = updateStatusText();
+    setUpdateText('updateStatusText', statusText);
+    var sb = $('settingsUpdateBtn');
+    if (sb) {
+      sb.textContent = trText(settingsUpdateButtonText());
+      sb.setAttribute('data-value', settingsUpdateButtonValue());
+      sb.disabled = settingsUpdateDisabled();
+    }
+    var showProgress = updateState.status === 'downloading';
+    var wrap = $('updateProgressWrap');
+    var fill = $('updateProgressFill');
+    if (wrap) wrap.hidden = !showProgress;
+    if (fill && showProgress) {
+      fill.style.width = (updateState.progress >= 0 ? updateProgressPercent() + '%' : '35%');
+    }
+    var sh = $('sheet');
+    if (sh && !sh.hidden && sh.getAttribute('data-sheet-kind') === 'update') {
+      setUpdateText('updateSheetStatus', statusText);
+      var pb = $('updateSheetPrimary');
+      if (pb) {
+        pb.textContent = trText(updateSheetButtonText());
+        pb.setAttribute('data-value', updateButtonValue());
+        pb.disabled = updateSheetButtonDisabled();
+      }
+      var sw = $('updateSheetProgress');
+      var sf = $('updateSheetProgressFill');
+      var st = $('updateSheetProgressText');
+      if (sw) sw.hidden = !showProgress;
+      if (showProgress) {
+        var pct = updateProgressPercent();
+        if (sf) sf.style.width = updateState.progress >= 0 ? pct + '%' : '35%';
+        if (st) st.textContent = updateState.progress >= 0 ? pct + '%' : '';
+      }
+    }
+  }
+
+  function autoCheckUpdate() {
+    if (updateState.autoChecked || updateState.status !== 'idle') return;
+    updateState.autoChecked = true;
+    if (!hasUpdateBridge()) return;
+    checkForUpdate(false);
+  }
+
+  function checkForUpdate(showFeedback) {
+    if (updateBusy()) return Promise.resolve();
+    if (!hasUpdateBridge()) {
+      updateState.status = 'error';
+      updateState.errorCode = 'no_bridge';
+      updateState.retryAction = 'check';
+      paintUpdateUI();
+      if (showFeedback) toast(updateErrorText(), true);
+      return Promise.resolve();
+    }
+    updateState.status = 'checking';
+    updateState.progress = -1;
+    updateState.errorCode = '';
+    updateState.errorMessage = '';
+    updateState.retryAction = 'check';
+    paintUpdateUI();
+    return nativeUpdateCall('checkUpdate').then(function (res) {
+      if (!res || !res.ok) {
+        updateState.status = 'error';
+        updateState.errorCode = (res && res.code) ? res.code : 'network';
+        updateState.errorMessage = (res && res.message) ? res.message : '';
+        updateState.retryAction = 'check';
+        paintUpdateUI();
+        if (showFeedback) toast(updateErrorText(), true);
+        return;
+      }
+      var latestVersion = String(res.latestVersion || '').replace(/^v/i, '');
+      if (!latestVersion) {
+        updateState.status = 'error';
+        updateState.errorCode = 'parse';
+        updateState.retryAction = 'check';
+        paintUpdateUI();
+        if (showFeedback) toast(updateErrorText(), true);
+        return;
+      }
+      updateState.info = {
+        currentVersion: res.currentVersion || APP_VERSION,
+        latestVersion: latestVersion,
+        tagName: res.tagName || ('v' + latestVersion),
+        hasUpdate: !!res.hasUpdate,
+        apkSize: Number(res.apkSize) || 0,
+        htmlUrl: res.htmlUrl || 'https://github.com/weiherty/carbon-board/releases/latest',
+        notes: res.notes || '',
+        publishedAt: res.publishedAt || ''
+      };
+      if (updateState.info.hasUpdate) {
+        updateState.status = 'available';
+        paintUpdateUI();
+        if (showFeedback) {
+          renderUpdateSheet();
+          toast('发现新版本 v' + latestVersion);
+        } else {
+          var sh = $('sheet');
+          if (!sh || sh.hidden) renderUpdateSheet();
+        }
+      } else {
+        updateState.status = 'latest';
+        paintUpdateUI();
+        if (showFeedback) toast('已是最新版本');
+      }
+    }).catch(function (err) {
+      var e = normalizeUpdateError(err);
+      updateState.status = 'error';
+      updateState.errorCode = e.code || 'network';
+      updateState.errorMessage = e.message || '';
+      updateState.retryAction = 'check';
+      paintUpdateUI();
+      if (showFeedback) toast(updateErrorText(), true);
+    });
+  }
+
+  function startDownloadUpdate() {
+    if (updateBusy() || !updateState.info || !updateState.info.hasUpdate) return Promise.resolve();
+    if (!hasUpdateBridge()) {
+      updateState.status = 'error';
+      updateState.errorCode = 'no_bridge';
+      updateState.retryAction = 'download';
+      paintUpdateUI();
+      toast(updateErrorText(), true);
+      return Promise.resolve();
+    }
+    updateState.status = 'downloading';
+    updateState.progress = -1;
+    updateState.errorCode = '';
+    updateState.errorMessage = '';
+    updateState.retryAction = 'download';
+    paintUpdateUI();
+    return nativeUpdateCall('downloadUpdate', function (pct) {
+      if (updateState.status !== 'downloading') return;
+      updateState.progress = pct;
+      paintUpdateUI();
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        updateState.status = 'error';
+        updateState.errorCode = (res && res.code) ? res.code : 'download_failed';
+        updateState.errorMessage = (res && res.message) ? res.message : '';
+        updateState.retryAction = 'download';
+        paintUpdateUI();
+        toast(updateErrorText(), true);
+        return;
+      }
+      updateState.status = 'ready';
+      updateState.progress = 100;
+      updateState.retryAction = 'install';
+      paintUpdateUI();
+      return installDownloadedUpdate();
+    }).catch(function (err) {
+      var e = normalizeUpdateError(err);
+      updateState.status = 'error';
+      updateState.errorCode = e.code || 'download_failed';
+      updateState.errorMessage = e.message || '';
+      updateState.retryAction = 'download';
+      paintUpdateUI();
+      toast(updateErrorText(), true);
+    });
+  }
+
+  function installDownloadedUpdate() {
+    if (!hasUpdateBridge()) {
+      updateState.status = 'error';
+      updateState.errorCode = 'no_bridge';
+      updateState.retryAction = 'install';
+      paintUpdateUI();
+      toast(updateErrorText(), true);
+      return Promise.resolve();
+    }
+    return nativeUpdateCall('installUpdate').then(function (res) {
+      if (res && res.ok) {
+        updateState.status = 'install_prompted';
+        updateState.errorCode = '';
+        updateState.errorMessage = '';
+        paintUpdateUI();
+        toast('已调起系统安装器');
+        return;
+      }
+      var code = (res && res.code) ? res.code : 'install_failed';
+      if (code === 'permission_required') {
+        updateState.status = 'permission_required';
+        updateState.errorCode = 'permission_required';
+        updateState.errorMessage = '';
+        updateState.retryAction = 'install';
+        paintUpdateUI();
+        toast('请在系统设置中允许安装未知应用');
+        return;
+      }
+      updateState.status = 'error';
+      updateState.errorCode = code;
+      updateState.errorMessage = (res && res.message) ? res.message : '';
+      updateState.retryAction = 'install';
+      paintUpdateUI();
+      toast(updateErrorText(), true);
+    }).catch(function (err) {
+      var e = normalizeUpdateError(err);
+      updateState.status = 'error';
+      updateState.errorCode = e.code || 'install_failed';
+      updateState.errorMessage = e.message || '';
+      updateState.retryAction = 'install';
+      paintUpdateUI();
+      toast(updateErrorText(), true);
+    });
+  }
+
+  function runUpdateAction(val) {
+    if (val === 'show-update') { renderUpdateSheet(); return; }
+    if (val === 'check-update') { checkForUpdate(true); return; }
+    if (val === 'download-update') { startDownloadUpdate(); return; }
+    if (val === 'install-update') { installDownloadedUpdate(); return; }
+  }
+
   function openSettingsSheet() {
     var theme = state.settings.theme;
     var lang = state.settings.lang;
@@ -4595,6 +5053,13 @@
           '<div class="meta-row"><span class="k">数据来源</span><span class="v">117.72.210.134</span></div>' +
           '<div class="meta-row"><span class="k">客户端类型</span><span class="v">非官方客户端</span></div>' +
         '</div>' +
+        '<div class="settings-row update-row" style="margin-top:8px">' +
+          '<div class="copy"><b>GitHub 更新</b><span id="updateStatusText">' + esc(updateStatusText()) + '</span></div>' +
+          '<button type="button" class="btn primary small" id="settingsUpdateBtn" data-setting="action" data-value="' + settingsUpdateButtonValue() + '"' + (settingsUpdateDisabled() ? ' disabled' : '') + '>' + esc(settingsUpdateButtonText()) + '</button>' +
+        '</div>' +
+        '<div class="update-progress" id="updateProgressWrap"' + (updateState.status === 'downloading' ? '' : ' hidden') + '>' +
+          '<div class="update-progress-bar"><i id="updateProgressFill"></i></div>' +
+        '</div>' +
         '<button type="button" class="btn ghost small block" data-setting="action" data-value="open-site">打开官网 ↗</button>' +
         '<p class="settings-note"><b>隐私与数据说明</b><br>本应用仅在本地保存登录会话、设置和成绩缓存，不会上传其他个人数据。成绩与排名数据来自 Carbon League 官网。</p>' +
       '</div>' +
@@ -4633,6 +5098,10 @@
       if (val === 'submit') { openSubmitSheet(); return; }
       if (val === 'logout') { handleLogout(); return; }
       if (val === 'clear-cache') { clearLocalCache(); toast('缓存已清空，登录状态保留'); return; }
+      if (val === 'show-update' || val === 'check-update' || val === 'download-update' || val === 'install-update') {
+        runUpdateAction(val);
+        return;
+      }
       if (val === 'open-site') {
         var url = 'https://117.72.210.134/';
         if (window.Native && typeof window.Native.openUrl === 'function') window.Native.openUrl(url);
@@ -4921,6 +5390,7 @@
       state.bootError = (err && err.message) ? err.message : '网络连接失败';
       decideMode();
     });
+    setTimeout(function () { autoCheckUpdate(); }, 600);
   }
 
   function decideMode() {
@@ -4959,6 +5429,9 @@
     decisionTimePath: decisionTimePath, fmtDurationMs: fmtDurationMs,
     openActionDialog: openActionDialog, closeActionDialog: closeActionDialog,
     openSettingsSheet: openSettingsSheet,
+    updateState: updateState, checkForUpdate: checkForUpdate,
+    startDownloadUpdate: startDownloadUpdate, installDownloadedUpdate: installDownloadedUpdate,
+    renderUpdateSheet: renderUpdateSheet,
     openSubmitSheet: openSubmitSheet,
     refreshAll: refreshAll,
     quotaInfo: quotaInfo,
