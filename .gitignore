@@ -1,0 +1,24 @@
+# 构建产物
+build/
+dist/
+
+# 签名密钥与证书
+tools/release.keystore
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
+
+# 本地参考资料（官网公开前端文件的临时参考副本）
+reference/
+
+# 测试输出与缓存
+test-preview/shots/
+test-preview/__pycache__/
+__pycache__/
+*.pyc
+
+# 系统文件
+.DS_Store
+Thumbs.db
