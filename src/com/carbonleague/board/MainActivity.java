@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -21,9 +22,11 @@ import android.net.http.SslCertificate;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
@@ -103,6 +106,7 @@ public class MainActivity extends Activity {
     private static final String UPDATE_ASSET_NAME = "CarbonBoard.apk";
     private static final long UPDATE_MAX_BYTES = 120L * 1024L * 1024L;
     private static final int REQ_PICK_STRATEGY_FILE = 4107;
+    private static final long STRATEGY_SOURCE_MAX_BYTES = 20L * 1024L * 1024L;
     private static final long ANTIBOT_TICKET_MAX_AGE_MS = 45000L;
     private static final String PREFS = "carbon_board";
     private static final String COLOR_DARK = "#0d0f13";
@@ -117,6 +121,7 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, String> imageResults = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> fileResults = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> updateResults = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> downloadResults = new ConcurrentHashMap<>();
     private final Object updateDownloadLock = new Object();
     private volatile String updateDownloadUrl = UPDATE_APK_URL;
     private volatile String updateExpectedSha256 = "";
@@ -679,6 +684,41 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void downloadStrategySource(final String id, final String game, final String strategyId,
+                                           final String strategyName) {
+            if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
+            io.execute(new Runnable() {
+                @Override
+                public void run() {
+                    String result;
+                    try {
+                        result = downloadStrategySourceInternal(game, strategyId, strategyName);
+                    } catch (Exception e) {
+                        Log.w(TAG, "strategy source download failed: " + e, e);
+                        result = strategyDownloadError("network", "下载失败，请检查网络后重试");
+                    }
+                    downloadResults.put(id, result);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView != null) {
+                                webView.evaluateJavascript(
+                                        "window.__nativeStrategyDownloadDone && window.__nativeStrategyDownloadDone('" + id + "')", null);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String takeStrategyDownloadResult(String id) {
+            if (id == null) return strategyDownloadError("bad_id", "下载失败，请重试");
+            String s = downloadResults.remove(id);
+            return s != null ? s : strategyDownloadError("no_result", "下载失败，请重试");
         }
 
         @JavascriptInterface
@@ -1585,6 +1625,287 @@ public class MainActivity extends Activity {
         outer.put("status", status);
         outer.put("body", text == null ? "" : text);
         return outer.toString();
+    }
+
+    /* ---------------- 策略源码下载 ---------------- */
+    private static String strategyDownloadError(String code, String message) {
+        try {
+            JSONObject out = new JSONObject();
+            out.put("ok", false);
+            out.put("code", code == null ? "error" : code);
+            out.put("error", message == null ? "下载失败，请稍后重试" : message);
+            return out.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"code\":\"error\",\"error\":\"下载失败，请稍后重试\"}";
+        }
+    }
+
+    private String downloadStrategySourceInternal(String game, String strategyId, String rawName) {
+        String hostGame = ("mr".equals(game) || "microrts".equals(game)) ? "microrts" : game;
+        String path;
+        if ("carbon".equals(hostGame)) path = "/source/";
+        else if ("tanks".equals(hostGame)) path = "/api/tanks/source/";
+        else if ("microrts".equals(hostGame)) path = "/api/microrts/source/";
+        else return strategyDownloadError("bad_game", "不支持的策略类型");
+        if (strategyId == null || !strategyId.matches("^[0-9a-f]{32}$")) {
+            return strategyDownloadError("bad_id", "策略信息无效，请刷新列表后重试");
+        }
+        final URL url;
+        try {
+            url = new URL(BASE + path + strategyId);
+        } catch (Exception e) {
+            return strategyDownloadError("bad_id", "策略信息无效，请刷新列表后重试");
+        }
+        try {
+            try {
+                return downloadStrategySourceOnce(url, hostGame, rawName, true);
+            } catch (Exception pinnedError) {
+                if (!isTlsFailure(pinnedError)) throw pinnedError;
+                OfficialTls.takeLastError();
+                try {
+                    // 与 httpCall 一致：固定 CA 失败时回退系统证书工厂，HostnameVerifier 仍校验内置 CA 与官网 SAN。
+                    return downloadStrategySourceOnce(url, hostGame, rawName, false);
+                } catch (Exception platformError) {
+                    Log.w(TAG, "source download pinned/platform failed: "
+                            + describeError(pinnedError) + " | " + describeError(platformError));
+                    return strategyDownloadError("network", "下载失败，请检查网络后重试");
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "source download error: " + e, e);
+            return strategyDownloadError("network", "下载失败，请检查网络后重试");
+        }
+    }
+
+    private String downloadStrategySourceOnce(URL url, String game, String rawName, boolean pinned) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+            applyTrust(conn, pinned);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Accept", "application/octet-stream, text/x-python, */*");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            String webPath = "tanks".equals(game) ? "/tanks/" : ("microrts".equals(game) ? "/microrts/" : "/carbon/");
+            conn.setRequestProperty("Referer", BASE + webPath);
+            String cookie = prefs.getString("cookie", "");
+            if (cookie.length() > 0) conn.setRequestProperty("Cookie", cookie);
+
+            int status = conn.getResponseCode();
+            captureSessionCookie(conn);
+            if (status != 200) {
+                String errBody = readLimitedText(conn.getErrorStream(), 8192);
+                String serverMsg = parseSourceError(errBody);
+                if (status == 401) {
+                    return strategyDownloadError("login_required",
+                            serverMsg.length() > 0 ? serverMsg : "登录状态已失效，请重新登录后再下载");
+                }
+                if (status == 403 || status == 404) {
+                    return strategyDownloadError("forbidden", "当前账号无权下载该策略，可能已取消开源或不属于当前账号");
+                }
+                String suffix = serverMsg.length() > 0 ? "：" + serverMsg : "";
+                return strategyDownloadError("http_error", "下载失败（HTTP " + status + "）" + suffix);
+            }
+
+            String disposition = conn.getHeaderField("Content-Disposition");
+            String contentEncoding = conn.getHeaderField("Content-Encoding");
+            String contentType = conn.getContentType();
+            byte[] raw = readBytesLimited(conn.getInputStream(), STRATEGY_SOURCE_MAX_BYTES);
+            if (raw == null) return strategyDownloadError("too_large", "策略源码超过大小限制，无法下载");
+            if (disposition == null || !disposition.toLowerCase(Locale.US).startsWith("attachment")) {
+                String text = new String(raw, StandardCharsets.UTF_8);
+                String msg = parseSourceError(text);
+                if (contentType != null && contentType.toLowerCase(Locale.US).contains("json")) {
+                    return strategyDownloadError("forbidden", msg.length() > 0 ? msg : "当前账号无权下载该策略");
+                }
+                return strategyDownloadError("not_source", msg.length() > 0 ? msg : "该策略未公开或无权访问");
+            }
+            boolean gzip = (contentEncoding != null && contentEncoding.toLowerCase(Locale.US).contains("gzip"))
+                    || (raw.length >= 2 && (raw[0] & 0xff) == 0x1f && (raw[1] & 0xff) == 0x8b);
+            byte[] bytes = gzip ? gunzipLimited(raw, STRATEGY_SOURCE_MAX_BYTES) : raw;
+            if (bytes == null) return strategyDownloadError("too_large", "策略源码超过大小限制，无法下载");
+            if (bytes.length == 0) return strategyDownloadError("empty", "策略源码为空，无法下载");
+
+            String filename = safeStrategyFilename(game, rawName);
+            String savedPath;
+            try {
+                savedPath = saveStrategySource(filename, bytes);
+            } catch (Exception e) {
+                Log.w(TAG, "save strategy source failed: " + e, e);
+                return strategyDownloadError("storage", "文件保存失败，请检查存储空间后重试");
+            }
+            String actualName = savedPath.substring(savedPath.lastIndexOf('/') + 1);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("filename", actualName);
+            out.put("path", savedPath);
+            out.put("size", bytes.length);
+            return out.toString();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String parseSourceError(String body) {
+        if (body == null || body.length() == 0) return "";
+        try {
+            JSONObject o = new JSONObject(body);
+            return o.optString("error", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static byte[] readBytesLimited(InputStream in, long limit) throws Exception {
+        if (in == null) return new byte[0];
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > limit) return null;
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static String readLimitedText(InputStream in, int limit) {
+        if (in == null) return "";
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                int remain = limit - bos.size();
+                if (remain <= 0) break;
+                bos.write(buf, 0, Math.min(n, remain));
+                if (bos.size() >= limit) break;
+            }
+            return bos.toString("UTF-8");
+        } catch (Exception e) {
+            return "";
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static byte[] gunzipLimited(byte[] raw, long limit) {
+        GZIPInputStream gz = null;
+        try {
+            gz = new GZIPInputStream(new ByteArrayInputStream(raw));
+            return readBytesLimited(gz, limit);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (gz != null) try { gz.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static String safeStrategyFilename(String game, String rawName) {
+        String name = rawName == null ? "" : rawName.trim();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.length() && sb.length() < 80; i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+                    || c == '"' || c == '<' || c == '>' || c == '|') {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        String safe = sb.toString().trim();
+        while (safe.startsWith(".")) safe = safe.substring(1).trim();
+        while (safe.endsWith(".")) safe = safe.substring(0, safe.length() - 1).trim();
+        if (safe.toLowerCase(Locale.US).endsWith(".py")) {
+            safe = safe.substring(0, safe.length() - 3).trim();
+        }
+        if (safe.length() > 72) safe = safe.substring(0, 72).trim();
+        if (safe.length() == 0) {
+            safe = "carbon".equals(game) ? "submission" : ("tanks".equals(game) ? "tanks-agent" : "microrts-agent");
+        }
+        if (!"carbon".equals(game)) {
+            safe = safe + "-" + ("tanks".equals(game) ? "tanks" : "microrts");
+        }
+        return safe + ".py";
+    }
+
+    private String saveStrategySource(String filename, byte[] bytes) throws Exception {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return saveStrategySourceApi29(filename, bytes);
+        }
+        File base = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (base == null) base = new File(getFilesDir(), "Download");
+        File dir = new File(base, "CarbonBoard");
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("mkdir failed");
+        File file = new File(dir, filename);
+        String stem = filename.toLowerCase(Locale.US).endsWith(".py")
+                ? filename.substring(0, filename.length() - 3) : filename;
+        int n = 1;
+        while (file.exists()) {
+            file = new File(dir, stem + " (" + n + ").py");
+            n++;
+        }
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(file);
+            fos.write(bytes);
+            fos.flush();
+        } finally {
+            if (fos != null) try { fos.close(); } catch (Exception ignored) { }
+        }
+        return "Android/data/com.carbonleague.board/files/Download/CarbonBoard/" + file.getName();
+    }
+
+    private String saveStrategySourceApi29(String filename, byte[] bytes) throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+        values.put(MediaStore.Downloads.MIME_TYPE, "text/x-python");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CarbonBoard");
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new Exception("insert failed");
+        boolean success = false;
+        try {
+            OutputStream os = getContentResolver().openOutputStream(uri);
+            if (os == null) throw new Exception("open stream failed");
+            try {
+                os.write(bytes);
+                os.flush();
+            } finally {
+                try { os.close(); } catch (Exception ignored) { }
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            success = true;
+        } finally {
+            if (!success) {
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }
+            }
+        }
+        String actual = filename;
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri,
+                    new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                String got = cursor.getString(0);
+                if (got != null && got.length() > 0) actual = got;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) try { cursor.close(); } catch (Exception ignored) { }
+        }
+        return Environment.DIRECTORY_DOWNLOADS + "/CarbonBoard/" + actual;
     }
 
     private static String errorWrapper(String message) {

@@ -82,6 +82,7 @@ def build_real_mock(user_name):
   var imageStore = {};
   var fileStore = {};
   var updateStore = {};
+  var downloadStore = {};
   window.__MOCK_UPDATE_CALLS__ = {check: 0, download: 0, install: 0};
   window.__MOCK_APP_VERSION__ = %s;
   window.__MOCK_UPDATE_RESULT__ = {
@@ -95,6 +96,9 @@ def build_real_mock(user_name):
   window.__MOCK_DOWNLOAD_DELAY__ = 8;
   window.__MOCK_INSTALL_DELAY__ = 5;
   window.__MOCK_UPDATE_PROGRESS__ = [20, 60, 100];
+  window.__MOCK_DOWNLOAD_SOURCE_CALLS__ = [];
+  window.__MOCK_DOWNLOAD_SOURCE_RESULT__ = null;
+  window.__MOCK_DOWNLOAD_SOURCE_DELAY__ = 5;
   window.__MOCK_QUOTA__ = quota;
   window.__MOCK_AVATARS__ = JSON.parse(JSON.stringify(FIX_AVATAR.avatars));
   window.__MOCK_AVATAR_IMAGES__ = Object.assign({}, FIX_AVATAR.images);
@@ -473,6 +477,23 @@ def build_real_mock(user_name):
     takeUpdateResult: function(id) {
       var r = updateStore[id]; delete updateStore[id];
       return r || '{"ok":false,"code":"no_result"}';
+    },
+    downloadStrategySource: function(id, game, strategyId, name) {
+      window.__MOCK_DOWNLOAD_SOURCE_CALLS__.push({id: id, game: game, strategyId: strategyId, name: name});
+      var res = window.__MOCK_DOWNLOAD_SOURCE_RESULT__;
+      if (!res) {
+        var base = String(name || (game === 'carbon' ? 'submission' : 'agent'));
+        if (/\\.py$/i.test(base)) base = base.slice(0, -3);
+        var filename = base + (game === 'carbon' ? '' : '-' + (game === 'tanks' ? 'tanks' : 'microrts')) + '.py';
+        res = {ok: true, filename: filename, path: 'Download/CarbonBoard/' + filename, size: 2048};
+      }
+      downloadStore[id] = JSON.stringify(res);
+      var delay = window.__MOCK_DOWNLOAD_SOURCE_DELAY__ != null ? window.__MOCK_DOWNLOAD_SOURCE_DELAY__ : 5;
+      setTimeout(function(){ if (window.__nativeStrategyDownloadDone) window.__nativeStrategyDownloadDone(id); }, delay);
+    },
+    takeStrategyDownloadResult: function(id) {
+      var r = downloadStore[id]; delete downloadStore[id];
+      return r || '{"ok":false,"code":"no_result","error":"下载失败，请稍后重试"}';
     }
   };
   window.__MOCK__ = true;

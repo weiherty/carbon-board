@@ -187,6 +187,19 @@
     '在网站上查看 Tanks ↗': 'View Tanks website ↗',
     '开源': 'Open source',
     '取消开源': 'Make private',
+    '下载策略源码': 'Download strategy source',
+    '下载公开源码': 'Download public source',
+    '正在下载…': 'Downloading…',
+    '下载结果解析失败': 'Failed to read download result',
+    '请在「碳榜」App 内下载策略源码': 'Download strategy source inside the CarbonBoard app',
+    '策略信息无效，请刷新列表后重试': 'Invalid strategy info. Refresh the list and try again.',
+    '登录状态已失效，请重新登录后再下载': 'Session expired. Sign in again to download.',
+    '当前账号无权下载该策略，可能已取消开源或不属于当前账号': 'This account cannot download this strategy. It may be private now or belong to another account.',
+    '策略源码超过大小限制，无法下载': 'The strategy source exceeds the size limit and cannot be downloaded.',
+    '策略源码为空，无法下载': 'The strategy source is empty and cannot be downloaded.',
+    '文件保存失败，请检查存储空间后重试': 'Could not save the file. Check storage space and try again.',
+    '下载失败，请检查网络后重试': 'Download failed. Check your network and try again.',
+    '下载失败，请稍后重试': 'Download failed. Please try again.',
     '追加评测': 'Request evaluation',
     '已申请评测': 'Evaluation requested',
     '下线': 'Take offline',
@@ -647,7 +660,8 @@
     [/^今天还可以提交 (\d+) 次 · 10 分钟内最多 2 次 · 北京时间零点重置$/, '$1 submissions left today · Max 2 per 10 minutes · Resets at 00:00 Beijing time'],
     [/^UTF-8 ([\d,]+) \/ 10,000,000 字节（10 MB）$/, 'UTF-8 $1 / 10,000,000 bytes (10 MB)'],
     [/^([0-9.]+) 毫秒$/, '$1 ms'],
-    [/^([0-9.]+) 秒$/, '$1 s']
+    [/^([0-9.]+) 秒$/, '$1 s'],
+    [/^已保存到 (.+)$/, 'Saved to $1']
   ];
 
   function translate(raw, lang) {

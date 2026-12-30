@@ -152,6 +152,7 @@
     quota: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L4.8 13H11l-1 8.5L19.2 11H13l0-8.5z"/></svg>',
     upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4.5 15.5v2.2c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2v-2.2"/></svg>',
     file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12.5h5M9.5 16h4"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8v11.2"/><path d="M7.5 10.6L12 15.1l4.5-4.5"/><path d="M4.5 19.2h15"/></svg>',
     replay: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.4"/><path d="M10 8.4l5.3 3.6-5.3 3.6z" fill="currentColor" stroke="none"/></svg>',
     chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.2h16"/><path d="M5.2 15.4l4.3-5 3.4 2.9 5.7-6.3"/></svg>',
     arrowLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>'
@@ -510,7 +511,7 @@
     } else {
       el.textContent = trText(msg);
     }
-    el.className = 'toast show' + (isErr ? ' err' : '');
+    el.className = 'toast show' + (isErr ? ' err' : '') + (String(msg).length > 24 ? ' long' : '');
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.className = 'toast'; }, 2400);
   }
@@ -557,6 +558,44 @@
       p.reject(new Error('返回数据解析失败'));
     }
   };
+
+  /* ---------------- 策略源码下载桥 ---------------- */
+  var strategyDownloadSeq = 0;
+  var strategyDownloadWaiters = {};
+
+  window.__nativeStrategyDownloadDone = function (id) {
+    var p = strategyDownloadWaiters[id];
+    if (!p) return;
+    delete strategyDownloadWaiters[id];
+    try {
+      var raw = (window.Native && typeof window.Native.takeStrategyDownloadResult === 'function')
+        ? window.Native.takeStrategyDownloadResult(id)
+        : '';
+      p.resolve(JSON.parse(raw));
+    } catch (e) {
+      p.reject(new Error('下载结果解析失败'));
+    }
+  };
+
+  function nativeStrategyDownload(game, strategyId, name) {
+    return new Promise(function (resolve, reject) {
+      if (!window.Native || typeof window.Native.downloadStrategySource !== 'function' ||
+          typeof window.Native.takeStrategyDownloadResult !== 'function') {
+        var err = new Error('请在「碳榜」App 内下载策略源码');
+        err.code = 'no_native';
+        reject(err);
+        return;
+      }
+      var id = 'd' + (++strategyDownloadSeq);
+      strategyDownloadWaiters[id] = { resolve: resolve, reject: reject };
+      try {
+        window.Native.downloadStrategySource(id, game, strategyId, name == null ? '' : String(name));
+      } catch (e) {
+        delete strategyDownloadWaiters[id];
+        reject(e);
+      }
+    });
+  }
 
   function api(method, path, bodyObj, csrf) {
     var body = bodyObj === null || bodyObj === undefined ? '' : JSON.stringify(bodyObj);
@@ -2612,6 +2651,10 @@
     if (s.id) metaRows += metaRow('策略 ID', '<span class="selectable">' + esc(s.id) + '</span>');
 
     var detailAuthorName = s.author || (state.user ? state.user.name : '');
+    var downloadLabel = strategyDownloadLabelFor(game, s);
+    var downloadBtn = downloadLabel
+      ? '<button type="button" class="btn ghost small block detail-download-btn" data-act="download-strategy" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '" data-name="' + esc(s.name || '') + '">' + ICONS.download + '<span>' + esc(trText(downloadLabel)) + '</span></button>'
+      : '';
     var html =
       '<div class="sheet-head">' +
         '<div style="min-width:0">' +
@@ -2648,6 +2691,7 @@
       '<div class="section-label">策略信息</div>' +
       '<div class="meta-list">' + metaRows + '</div>' +
       '<div class="detail-actions">' +
+        downloadBtn +
         detailManageHtml(game, s) +
         (s.author && !s.builtin && !s.origin ? '<button type="button" class="btn ghost small block" data-act="career" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">查看作者主页</button>' : '') +
         '<button type="button" class="btn ghost small block" data-act="web" data-web="' + esc(s.webPath) + '">在网站上查看 ' + esc(meta.short) + ' ↗</button>' +
@@ -3662,6 +3706,44 @@
     var after = numOrNull(focusIsA ? m.rating_b_after : m.rating_a_after);
     if (before === null || after === null) return null;
     return { before: before, after: after, delta: after - before };
+  }
+
+  function strategyDownloadLabelFor(game, s) {
+    if (!s || !s.id) return '';
+    if (state.mode === 'mine' && !s.builtin && !s.origin) return '下载策略源码';
+    if (isShared(s)) return '下载公开源码';
+    return '';
+  }
+
+  var strategyDownloadBusy = {};
+
+  function restoreStrategyDownloadButton(btn, label) {
+    if (!btn || !btn.isConnected) return;
+    btn.disabled = false;
+    btn.innerHTML = ICONS.download + '<span>' + esc(trText(label)) + '</span>';
+  }
+
+  function startStrategyDownload(btn, game, sid, name) {
+    var key = game + ':' + sid;
+    if (strategyDownloadBusy[key]) return;
+    var s = findStrategy(game, sid);
+    var label = strategyDownloadLabelFor(game, s) || '下载策略源码';
+    strategyDownloadBusy[key] = true;
+    btn.disabled = true;
+    btn.textContent = trText('正在下载…');
+    nativeStrategyDownload(game, sid, name).then(function (res) {
+      delete strategyDownloadBusy[key];
+      restoreStrategyDownloadButton(btn, label);
+      if (res && res.ok) {
+        toast('已保存到 ' + (res.path || res.filename || ''));
+      } else {
+        toast((res && res.error) ? res.error : '下载失败，请稍后重试', true);
+      }
+    }).catch(function (err) {
+      delete strategyDownloadBusy[key];
+      restoreStrategyDownloadButton(btn, label);
+      toast((err && err.message) ? err.message : '下载失败，请稍后重试', true);
+    });
   }
 
   function detailManageHtml(game, s) {
@@ -6444,6 +6526,11 @@
     if (act === 'delete' || act === 'visibility' || act === 'challenge' || act === 'suspend' || act === 'resume') {
       if (el.disabled) return;
       openActionDialog(act, el.getAttribute('data-game'), el.getAttribute('data-id'));
+      return;
+    }
+    if (act === 'download-strategy') {
+      if (el.disabled) return;
+      startStrategyDownload(el, el.getAttribute('data-game'), el.getAttribute('data-id'), el.getAttribute('data-name') || '');
       return;
     }
     if (act === 'web') {
