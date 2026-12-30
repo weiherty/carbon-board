@@ -53,13 +53,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -71,10 +68,8 @@ import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManagerFactory;
 
 /**
  * 碳榜 · Carbon League 策略成绩看板
@@ -84,8 +79,6 @@ import javax.net.ssl.TrustManagerFactory;
 public class MainActivity extends Activity {
     private static final String TAG = "CarbonBoard";
     private static final String BASE = "https://117.72.210.134";
-    private static final String OFFICIAL_HOST = "117.72.210.134";
-    private static final String OFFICIAL_ALB_FALLBACK_HOST = "default.domain";
     private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) CarbonBoard/" + BuildConfig.VERSION_NAME;
     private static final Pattern AVATAR_PATH = Pattern.compile("^/avatars/[0-9a-f]{64}\\.png$");
     private static final String UPDATE_REPO = "weiherty/carbon-board";
@@ -464,7 +457,7 @@ public class MainActivity extends Activity {
                         wrapper = httpCall(method, path, body, csrf);
                     } catch (Exception e) {
                         wrapper = errorWrapper("网络连接失败，请检查网络后重试");
-                        Log.w(TAG, "http error: " + e);
+                        Log.w(TAG, "http error: " + e, e);
                     }
                     results.put(id, wrapper);
                     main.post(new Runnable() {
@@ -1385,12 +1378,11 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 只信任随 APK 打包的官网 CA，并按证书 SAN 精确校验官网主机名。
+     * 官网 TLS 只信任随 APK 内置的 CA，并由 {@link OfficialTls} 直接校验证书链和叶证书 SAN。
      * 官网 ALB 按 SNI 下发证书：SNI 为 IP 时返回 SAN=117.72.210.134 的证书；未带 SNI 时返回
-     * 同一内置 CA 签发、SAN=default.domain 的默认证书。不同 Android 版本对 IP 字面量 SNI 的
-     * 处理不一致，因此这里不再使用自定义 SSLSocketFactory 包装器（避免部分 ROM 抛异常），
-     * 而是直接使用内置 CA 的证书链校验，并在证书链通过后再校验叶证书 SAN 仅允许上述两个值。
-     * GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
+     * 同一内置 CA 签发、SAN=default.domain 的默认证书。这里不依赖系统 TrustManagerFactory 与
+     * NetworkSecurityConfig 的 CT 策略，避免 Android 17（targetSdk 37）默认 CT 导致内部 CA
+     * 签发的证书握手失败。GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
      */
     private void applyTrust(HttpURLConnection conn) throws Exception {
         if (conn instanceof HttpsURLConnection) {
@@ -1546,23 +1538,14 @@ public class MainActivity extends Activity {
         if (officialSocketFactory == null) {
             synchronized (this) {
                 if (officialSocketFactory == null) {
-                    CertificateFactory cf = CertificateFactory.getInstance("X.509");
-                    Certificate ca;
+                    X509Certificate ca;
                     InputStream in = getResources().openRawResource(R.raw.official_ca);
                     try {
-                        ca = cf.generateCertificate(in);
+                        ca = OfficialTls.loadCertificate(in);
                     } finally {
                         closeQuietly(in);
                     }
-                    KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-                    ks.load(null, null);
-                    ks.setCertificateEntry("official_ca", ca);
-                    TrustManagerFactory tmf = TrustManagerFactory.getInstance(
-                            TrustManagerFactory.getDefaultAlgorithm());
-                    tmf.init(ks);
-                    SSLContext sc = SSLContext.getInstance("TLS");
-                    sc.init(null, tmf.getTrustManagers(), null);
-                    officialSocketFactory = sc.getSocketFactory();
+                    officialSocketFactory = OfficialTls.createSocketFactory(ca);
                 }
             }
         }
@@ -1583,22 +1566,10 @@ public class MainActivity extends Activity {
                 if (certs == null || certs.length == 0 || !(certs[0] instanceof X509Certificate)) {
                     return false;
                 }
-                Collection<List<?>> sans = ((X509Certificate) certs[0]).getSubjectAlternativeNames();
-                if (sans == null) return false;
-                for (List<?> san : sans) {
-                    if (san == null || san.size() < 2) continue;
-                    Object typeObj = san.get(0);
-                    Object valueObj = san.get(1);
-                    if (!(typeObj instanceof Integer) || !(valueObj instanceof String)) continue;
-                    int type = (Integer) typeObj;
-                    String value = ((String) valueObj).trim().toLowerCase(Locale.ROOT);
-                    if (type == 7 && OFFICIAL_HOST.equals(value)) return true; // IP SAN
-                    if (type == 2 && OFFICIAL_ALB_FALLBACK_HOST.equals(value)) return true; // DNS SAN
-                }
+                return OfficialTls.verifyHostname((X509Certificate) certs[0]);
             } catch (Exception e) {
                 return false;
             }
-            return false;
         }
     }
 
