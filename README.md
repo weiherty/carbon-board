@@ -19,7 +19,7 @@ Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户�
 - 简体中文、繁體中文、English 三语，以及跟随系统的浅色 / 深色主题
 - 应用内更新：启动时及设置页检查 GitHub 最新 Release，展示更新说明、支持“在 GitHub 查看”与“跳过此版本”；下载完成后校验 SHA-256、包名、版本号与签名证书，已下载的 APK 重启后可直接安装；首次安装需允许安装未知应用
 - 适配 Android 17（API 37）：targetSdk 37、minSdk 24，支持 Android 16+ 预测性返回（返回键优先关闭弹层）、平板/折叠屏与横竖屏旋转、大屏与短屏布局；处理 Android 15+ 强制边到边安全区
-- 网络安全：官网接口仅信任随包内置的官网 CA 证书（`res/raw/official_ca.pem`）并校验证书链与主机名，移除信任任意证书逻辑；官网请求强制直连（忽略系统 Wi-Fi 代理），GitHub 使用系统默认 CA 与证书透明度校验
+- 网络安全：官网接口仅信任随包内置的官网 CA 证书（`res/raw/official_ca.pem` 与 `res/raw/official_ca_extra.pem`，Let's Encrypt GEN Y 根/中间证书）并校验证书链与主机名，移除信任任意证书逻辑；官网请求强制直连（忽略系统 Wi-Fi 代理），GitHub 使用系统默认 CA 与证书透明度校验
 
 ## 目录结构
 
@@ -35,7 +35,8 @@ assets/                       前端页面、样式与脚本
   style.css
   *.webp
 res/                          Android 资源与多语言字符串（含 zh-CN / zh-TW / zh-HK / en）
-  raw/official_ca.pem         官网 HTTPS 证书链中的内部 CA 证书（仅用于官网固定信任）
+  raw/official_ca.pem         官网固定信任根证书（ISRG Root X1，供 Network Security Config 使用）
+  raw/official_ca_extra.pem   官网额外内置证书集合（ISRG Root X2、Root YE、Root YR 及 YE1/YE2/YR1/YR2 中间证书）
   xml/network_security_config.xml 官网 CA 固定与明文流量限制
 src/com/carbonleague/board/
   MainActivity.java           WebView 容器、原生 HTTP / 图片 / 文件选择与上传桥、GitHub 更新下载与安装桥
@@ -73,7 +74,7 @@ keytool -genkeypair -keystore "$KEYSTORE_PATH" \
 ./build.sh
 ```
 
-输出文件位于 `dist/CarbonBoard-v1.0.23.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
+输出文件位于 `dist/CarbonBoard-v1.0.24.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
 
 可选环境变量：`ANDROID_HOME`（未设置 `ANDROID_SDK_ROOT` 时使用）、`KEY_ALIAS`、`KEY_PASSWORD`（未设置时与 `KEYSTORE_PASSWORD` 相同）。
 
@@ -94,7 +95,7 @@ python3 test-preview/verify_real.py
 
 - 页面数据来自 `https://117.72.210.134` 官网接口。
 - 应用内更新优先读取 GitHub API `releases/latest`（获取版本号、更新说明、APK 大小与 SHA-256），API 不可用时回退到 `releases/latest` 重定向；下载地址限定为 `https://github.com/weiherty/carbon-board/releases/...`。下载完成后校验 SHA-256（若发布资产提供 digest）、ZIP 结构、包名、versionCode 必须大于当前版本、签名证书必须与当前安装包一致，校验通过后才通过 `FileProvider` 交给系统安装器。已下载的最新版 APK 会在下次启动检查时识别为“可安装”。
-- 官网证书由内部 CA 签发且不包含在 Android 系统信任库中：`res/xml/network_security_config.xml` 仅对 `117.72.210.134` 固定信任 `res/raw/official_ca.pem`；`OfficialTls` 直接验证叶证书到内置 CA 的签名链，并解析叶证书 SAN，精确限定只允许 `117.72.210.134`（IP SAN）或同一内置 CA 签发的 ALB 默认证书 `default.domain`。该路径不依赖系统 `TrustManagerFactory` 与 Network Security Config 的 CT 策略，避免 Android 17（targetSdk 37）默认启用证书透明度后内部 CA 证书握手失败；若自定义 TLS 会话建立失败，会回退到系统默认 SSLSocketFactory（Network Security Config 对官网同样只信任 `@raw/official_ca`），并由同一 HostnameVerifier 再次校验内置 CA 证书链与 SAN。刷新失败时会显示精简异常原因（包含叶证书 subject/issuer、是否与内置 CA 同名及签名是否匹配、SAN、链路长度），logcat（CarbonBoard）保留完整堆栈，便于排查网络代理或证书链变化。GitHub 请求继续使用系统默认 CA 与证书透明度校验。若官网更换证书链，需要同步更新 `res/raw/official_ca.pem`。
+- 官网 117.72.210.134 实际由 Let's Encrypt GEN Y 证书链签发（叶证书 ← YE1 ← Root YE ← ISRG Root X2 ← ISRG Root X1），不是 Android 系统信任库可直接匹配的自签根：`res/xml/network_security_config.xml` 仅对 `117.72.210.134` 固定信任 `res/raw/official_ca.pem`（ISRG Root X1），供平台回退链路使用；`OfficialTls` 加载 `official_ca.pem` 与 `official_ca_extra.pem` 中的 Let's Encrypt 根/中间证书集合，直接验证叶证书签名链，并解析叶证书 SAN，精确限定只允许 `117.72.210.134`（IP SAN）或同一套证书签发的 ALB 默认证书 `default.domain`。服务器下发的证书链（当前 4 张：叶证书、YE1、Root YE 交叉证书、ISRG Root X2 交叉证书）可以落到内置任意一张锚点证书；若自定义 TLS 会话建立失败，会回退到系统默认 SSLSocketFactory（Network Security Config 对官网同样只信任 `@raw/official_ca`），并由同一 HostnameVerifier 再次校验内置证书链与 SAN。刷新失败时会显示精简异常原因（包含叶证书 subject/issuer、内置锚点、是否同名及签名是否匹配、SAN、链路长度），logcat（CarbonBoard）保留完整堆栈。GitHub 请求继续使用系统默认 CA 与证书透明度校验。若官网更换证书链，需要同步更新 `res/raw/official_ca.pem` 与 `res/raw/official_ca_extra.pem`。
 - 前端版本号通过原生桥 `Native.appVersion()` 读取 `BuildConfig.VERSION_NAME`，浏览器预览时降级为 `dev`。
 - 策略提交前会按官网要求完成 `/api/antibot/challenge` 的 SHA-256 工作量证明，再向 `/api/submit` 发送 `multipart/form-data` 请求。
 - 签名密钥、构建产物、测试截图和官网前端参考资料不纳入版本控制。

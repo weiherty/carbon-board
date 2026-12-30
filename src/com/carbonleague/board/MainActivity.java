@@ -116,7 +116,7 @@ public class MainActivity extends Activity {
     private long selectedFileSeq;
     private final Object antibotLock = new Object();
     private AntibotTicket cachedAntibotTicket;
-    private volatile X509Certificate officialCa;
+    private volatile List<X509Certificate> officialCas;
     private SSLSocketFactory officialSocketFactory;
 
     @Override
@@ -1383,11 +1383,11 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 官网 TLS 只信任随 APK 内置的 CA，并由 {@link OfficialTls} 直接校验证书链和叶证书 SAN。
-     * 官网 ALB 按 SNI 下发证书：SNI 为 IP 时返回 SAN=117.72.210.134 的证书；未带 SNI 时返回
-     * 同一内置 CA 签发、SAN=default.domain 的默认证书。这里不依赖系统 TrustManagerFactory 与
-     * NetworkSecurityConfig 的 CT 策略，避免 Android 17（targetSdk 37）默认 CT 导致内部 CA
-     * 签发的证书握手失败。GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
+     * 官网 TLS 只信任随 APK 内置的官网 CA/中间证书集合（Let's Encrypt GEN Y），由
+     * {@link OfficialTls} 直接校验证书链和叶证书 SAN。SNI 为 IP 时返回 SAN=117.72.210.134
+     * 的证书；未带 SNI 时返回同一套 CA 签发、SAN=default.domain 的默认证书。这里不依赖系统
+     * TrustManagerFactory 与 NetworkSecurityConfig 的 CT 策略。GitHub 更新连接不经过这里，
+     * 继续使用系统默认 CA 与 CT 校验。
      */
     private void applyTrust(HttpURLConnection conn) throws Exception {
         applyTrust(conn, true);
@@ -1544,27 +1544,29 @@ public class MainActivity extends Activity {
         }
     }
 
-    private X509Certificate getOfficialCa() throws Exception {
-        if (officialCa == null) {
+    private List<X509Certificate> getOfficialCas() throws Exception {
+        if (officialCas == null) {
             synchronized (this) {
-                if (officialCa == null) {
-                    InputStream in = getResources().openRawResource(R.raw.official_ca);
+                if (officialCas == null) {
+                    InputStream primary = getResources().openRawResource(R.raw.official_ca);
+                    InputStream extra = getResources().openRawResource(R.raw.official_ca_extra);
                     try {
-                        officialCa = OfficialTls.loadCertificate(in);
+                        officialCas = OfficialTls.loadPinnedAnchors(primary, extra);
                     } finally {
-                        closeQuietly(in);
+                        closeQuietly(primary);
+                        closeQuietly(extra);
                     }
                 }
             }
         }
-        return officialCa;
+        return officialCas;
     }
 
     private SSLSocketFactory getOfficialSocketFactory() throws Exception {
         if (officialSocketFactory == null) {
             synchronized (this) {
                 if (officialSocketFactory == null) {
-                    officialSocketFactory = OfficialTls.createSocketFactory(getOfficialCa());
+                    officialSocketFactory = OfficialTls.createSocketFactory(getOfficialCas());
                 }
             }
         }
@@ -1572,9 +1574,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 证书链已落到内置官网 CA 后再精确校验叶证书 SAN，仅允许：
+     * 证书链已落到内置官网 CA 集合后再精确校验叶证书 SAN，仅允许：
      * - IP 117.72.210.134（带 SNI 时 ALB 下发）
-     * - DNS default.domain（未带 SNI 时同一 CA 签发的 ALB 默认证书）
+     * - DNS default.domain（未带 SNI 时同一套证书签发的 ALB 默认证书）
      * 直接解析 SAN 而不依赖系统默认 HostnameVerifier，避免不同 Android 版本差异导致刷新失败。
      */
     private final class OfficialHostnameVerifier implements HostnameVerifier {
@@ -1595,7 +1597,7 @@ public class MainActivity extends Activity {
                     chain[i] = (X509Certificate) peer[i];
                 }
                 try {
-                    OfficialTls.verifyChain(chain, getOfficialCa());
+                    OfficialTls.verifyChain(chain, getOfficialCas());
                 } catch (Exception e) {
                     OfficialTls.recordError("chain: " + e.getMessage());
                     return false;

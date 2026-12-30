@@ -1,12 +1,17 @@
 package com.carbonleague.board;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -22,17 +27,18 @@ import javax.net.ssl.X509TrustManager;
 import javax.security.auth.x500.X500Principal;
 
 /**
- * 官网 HTTPS 校验：证书链与主机名都只接受随 APK 内置的官网 CA。
+ * 官网 HTTPS 校验：证书链与主机名都只接受随 APK 内置的官网 CA/中间证书集合。
  *
- * <p>不使用系统 TrustManagerFactory / NetworkSecurityConfig / Certificate Transparency：
- * Android 17（targetSdk 37）默认启用 CT，而官网证书由内部 CA 签发、没有公共 CT 日志的 SCT；
- * 平台 TrustManager 对自建 TrustManagerFactory 可能按默认策略执行 CT 校验，导致所有官网请求握手失败。
- * 这里由 {@link PinnedTrustManager} 直接验证叶证书到内置 CA 的签名链，再由
- * {@link #verifyHostname(X509Certificate)} 校验 SAN，仍然只信任内置官网 CA，不恢复信任任意证书。</p>
+ * <p>官网 117.72.210.134 当前由 Let's Encrypt GEN Y 证书链签发（叶证书 ← YE1 ← Root YE
+ * ← ISRG Root X2 ← ISRG Root X1），不是 Android 系统信任库中可直接匹配的自签根。
+ * 这里由 {@link PinnedTrustManager} 直接用随包内置的 Let's Encrypt 根/中间证书验证叶证书
+ * 签名链，再由 {@link #verifyHostname(X509Certificate)} 精确校验 SAN（仅允许官网 IP 或
+ * 同一套证书签发的 ALB 默认证书 default.domain），不信任任意证书，也不依赖系统
+ * TrustManagerFactory / NetworkSecurityConfig 的 CT 策略。</p>
  */
 final class OfficialTls {
     static final String OFFICIAL_HOST = "117.72.210.134";
-    /** 未携带 SNI 时，ALB 使用同一内置 CA 签发的默认证书。 */
+    /** 未携带 SNI 时，ALB 使用同一套 Let's Encrypt 证书签发的默认证书。 */
     static final String OFFICIAL_FALLBACK_HOST = "default.domain";
     private static final int MAX_CHAIN_DEPTH = 8;
     private static final Pattern CN_PATTERN = Pattern.compile("(?:^|,)CN=([^,]+)");
@@ -51,20 +57,58 @@ final class OfficialTls {
         return message;
     }
 
-    static X509Certificate loadCertificate(InputStream in) throws CertificateException {
+    /**
+     * 读取一个或多个 PEM 证书块。Android 的 CertificateFactory.generateCertificates
+     * 对多证书 PEM 支持不一致，这里手动按 BEGIN/END 分块解析。
+     */
+    static List<X509Certificate> loadCertificates(InputStream in) throws Exception {
         if (in == null) throw new CertificateException("missing certificate");
-        java.security.cert.Certificate cert = CertificateFactory.getInstance("X.509").generateCertificate(in);
-        if (!(cert instanceof X509Certificate)) {
-            throw new CertificateException("not an X.509 certificate");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        String pem = new String(bos.toByteArray(), StandardCharsets.US_ASCII);
+        List<X509Certificate> result = new ArrayList<>();
+        CertificateFactory factory = CertificateFactory.getInstance("X.509");
+        int index = 0;
+        while (true) {
+            int begin = pem.indexOf("-----BEGIN CERTIFICATE-----", index);
+            if (begin < 0) break;
+            int end = pem.indexOf("-----END CERTIFICATE-----", begin);
+            if (end < 0) throw new CertificateException("malformed PEM certificate");
+            int endLength = "-----END CERTIFICATE-----".length();
+            String block = pem.substring(begin, end + endLength);
+            byte[] bytes = block.getBytes(StandardCharsets.US_ASCII);
+            Certificate cert = factory.generateCertificate(new ByteArrayInputStream(bytes));
+            if (!(cert instanceof X509Certificate)) {
+                throw new CertificateException("not an X.509 certificate");
+            }
+            result.add((X509Certificate) cert);
+            index = end + endLength;
         }
-        return (X509Certificate) cert;
+        if (result.isEmpty()) throw new CertificateException("no X.509 certificate found");
+        return result;
     }
 
-    static SSLSocketFactory createSocketFactory(X509Certificate pinnedCa) throws Exception {
-        if (pinnedCa == null) throw new CertificateException("missing pinned CA");
-        validatePinnedCa(pinnedCa);
+    static List<X509Certificate> loadPinnedAnchors(InputStream... streams) throws Exception {
+        List<X509Certificate> anchors = new ArrayList<>();
+        Set<String> fingerprints = new HashSet<>();
+        for (InputStream in : streams) {
+            if (in == null) continue;
+            for (X509Certificate cert : loadCertificates(in)) {
+                validatePinnedCa(cert);
+                if (fingerprints.add(fingerprint(cert))) anchors.add(cert);
+            }
+        }
+        if (anchors.isEmpty()) throw new CertificateException("missing pinned CA");
+        return anchors;
+    }
+
+    static SSLSocketFactory createSocketFactory(List<X509Certificate> pinnedCas) throws Exception {
+        if (pinnedCas == null || pinnedCas.isEmpty()) throw new CertificateException("missing pinned CA");
+        for (X509Certificate ca : pinnedCas) validatePinnedCa(ca);
         SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, new TrustManager[]{new PinnedTrustManager(pinnedCa)}, new SecureRandom());
+        context.init(null, new TrustManager[]{new PinnedTrustManager(pinnedCas)}, new SecureRandom());
         return context.getSocketFactory();
     }
 
@@ -94,9 +138,9 @@ final class OfficialTls {
         return false;
     }
 
-    static void verifyChain(X509Certificate[] chain, X509Certificate pinnedCa) throws CertificateException {
+    static void verifyChain(X509Certificate[] chain, List<X509Certificate> pinnedCas) throws CertificateException {
         if (chain == null || chain.length == 0) throw new CertificateException("empty certificate chain");
-        if (pinnedCa == null) throw new CertificateException("missing pinned CA");
+        if (pinnedCas == null || pinnedCas.isEmpty()) throw new CertificateException("missing pinned CA");
         X509Certificate current = chain[0];
         if (current == null) throw new CertificateException("missing server certificate");
         current.checkValidity();
@@ -108,50 +152,56 @@ final class OfficialTls {
         for (int depth = 0; depth < MAX_CHAIN_DEPTH; depth++) {
             String marker = fingerprint(current);
             if (!seen.add(marker)) throw new CertificateException("certificate chain loop");
-            if (current.equals(pinnedCa)) {
+            if (isPinnedAnchor(current, pinnedCas)) {
                 throw new CertificateException("server certificate equals pinned CA");
             }
 
+            // 1) 当前证书由某个随包内置证书直接签发，即验证通过。
+            for (X509Certificate anchor : pinnedCas) {
+                if (isSignedBy(current, anchor)) return;
+            }
+
+            // 2) 否则在服务端下发的证书链中寻找下一级中间证书。
             X509Certificate issuer = null;
-            if (isSignedBy(current, pinnedCa)) {
-                issuer = pinnedCa;
-            } else {
-                for (X509Certificate candidate : chain) {
-                    if (candidate == null || candidate.equals(current) || candidate.equals(pinnedCa)) {
-                        continue;
-                    }
-                    if (candidate.getBasicConstraints() < 0) continue;
-                    try {
-                        candidate.checkValidity();
-                    } catch (CertificateException e) {
-                        continue;
-                    }
-                    if (!isSignedBy(current, candidate)) continue;
-                    issuer = candidate;
-                    break;
+            for (X509Certificate candidate : chain) {
+                if (candidate == null || candidate.equals(current)) continue;
+                if (isPinnedAnchor(candidate, pinnedCas)) continue;
+                if (candidate.getBasicConstraints() < 0) continue;
+                try {
+                    candidate.checkValidity();
+                } catch (CertificateException e) {
+                    continue;
                 }
+                if (!isSignedBy(current, candidate)) continue;
+                issuer = candidate;
+                break;
             }
             if (issuer == null) {
                 X509Certificate leaf = chain[0];
-                boolean sameDn = leaf.getIssuerX500Principal().equals(pinnedCa.getSubjectX500Principal());
+                StringBuilder anchorNames = new StringBuilder();
+                boolean sameDn = false;
                 boolean sigOk = false;
-                if (sameDn) {
-                    try {
-                        leaf.verify(pinnedCa.getPublicKey());
-                        sigOk = true;
-                    } catch (Exception ignored) {
-                        // same DN but different CA key: ALB 节点换了 CA，或中间存在代理证书。
+                for (X509Certificate anchor : pinnedCas) {
+                    if (anchorNames.length() > 0) anchorNames.append('/');
+                    anchorNames.append(cnOf(anchor));
+                    if (leaf.getIssuerX500Principal().equals(anchor.getSubjectX500Principal())) {
+                        sameDn = true;
+                        try {
+                            leaf.verify(anchor.getPublicKey());
+                            sigOk = true;
+                        } catch (Exception ignored) {
+                            // 同名但密钥不匹配：证书并非内置 CA 集合签发。
+                        }
                     }
                 }
                 throw new CertificateException("chain fail: leaf=" + cnOf(leaf)
                         + " issuer=" + cnOf(leaf.getIssuerX500Principal())
-                        + " pinned=" + cnOf(pinnedCa)
+                        + " anchors=" + anchorNames
                         + " sameDn=" + sameDn
                         + " sigOk=" + sigOk
                         + " len=" + chain.length
                         + " sans=" + sanSummary(leaf));
             }
-            if (issuer.equals(pinnedCa)) return;
             current = issuer;
         }
         throw new CertificateException("certificate chain too long");
@@ -161,11 +211,17 @@ final class OfficialTls {
         if (ca.getBasicConstraints() < 0) {
             throw new CertificateException("pinned certificate is not a CA");
         }
-        if (!ca.getSubjectX500Principal().equals(ca.getIssuerX500Principal())) {
-            throw new CertificateException("pinned certificate is not self-issued");
-        }
         ca.checkValidity();
-        ca.verify(ca.getPublicKey());
+        if (ca.getSubjectX500Principal().equals(ca.getIssuerX500Principal())) {
+            ca.verify(ca.getPublicKey());
+        }
+    }
+
+    private static boolean isPinnedAnchor(X509Certificate cert, List<X509Certificate> pinnedCas) {
+        for (X509Certificate anchor : pinnedCas) {
+            if (cert.equals(anchor)) return true;
+        }
+        return false;
     }
 
     private static boolean isSignedBy(X509Certificate cert, X509Certificate issuer) {
@@ -236,10 +292,10 @@ final class OfficialTls {
     }
 
     private static final class PinnedTrustManager implements X509TrustManager {
-        private final X509Certificate pinnedCa;
+        private final List<X509Certificate> pinnedCas;
 
-        PinnedTrustManager(X509Certificate pinnedCa) {
-            this.pinnedCa = pinnedCa;
+        PinnedTrustManager(List<X509Certificate> pinnedCas) {
+            this.pinnedCas = pinnedCas;
         }
 
         @Override
@@ -249,12 +305,12 @@ final class OfficialTls {
 
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-            verifyChain(chain, pinnedCa);
+            verifyChain(chain, pinnedCas);
         }
 
         @Override
         public X509Certificate[] getAcceptedIssuers() {
-            return new X509Certificate[]{pinnedCa};
+            return pinnedCas.toArray(new X509Certificate[0]);
         }
     }
 }
