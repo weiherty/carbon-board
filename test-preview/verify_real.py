@@ -3503,9 +3503,9 @@ def run_ui_app_update_test(browser, url):
 
     page.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
         hasUpdate: true, apkSize: 2097152,
-        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.21',
         notes: '• 支持 Android 17（API 37）\\n• 新增 GitHub Release 应用内更新与安装',
         publishedAt: '2026-12-30T00:00:00Z'
       };
@@ -3515,7 +3515,7 @@ def run_ui_app_update_test(browser, url):
     page.wait_for_selector('#sheet[data-sheet-kind="update"] .update-versions', timeout=3000)
     page.wait_for_timeout(80)
     sheet_text = page.locator('#sheetContent').inner_text()
-    check('发现新版本' in sheet_text and ('v' + APP_VERSION) in sheet_text and 'v1.0.20' in sheet_text
+    check('发现新版本' in sheet_text and ('v' + APP_VERSION) in sheet_text and 'v1.0.21' in sheet_text
           and '支持 Android 17（API 37）' in sheet_text and '2.0 MB' in sheet_text
           and page.locator('#updateSheetPrimary').inner_text() == '下载并安装',
           "发现新版本后弹出更新说明面板", sheet_text[:320])
@@ -3525,7 +3525,7 @@ def run_ui_app_update_test(browser, url):
     page.wait_for_timeout(80)
     page.click('#settingsBtn')
     page.wait_for_timeout(100)
-    check('发现新版本 v1.0.20' in page.locator('#sheet .update-row').inner_text()
+    check('发现新版本 v1.0.21' in page.locator('#sheet .update-row').inner_text()
           and page.locator('#settingsUpdateBtn').inner_text() == '查看更新',
           "关闭更新弹层后设置页显示发现新版本与查看更新入口", page.locator('#sheet .update-row').inner_text())
     page.click('#settingsUpdateBtn')
@@ -3571,7 +3571,7 @@ def run_ui_app_update_test(browser, url):
       Object.assign(window.__app.updateState, {status: 'idle', info: null, progress: -1, errorCode: '', errorMessage: '', retryAction: 'check'});
       window.__app.openSettingsSheet();
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.22', tagName: 'v1.0.22',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: '修复问题', publishedAt: ''
       };
@@ -3631,7 +3631,7 @@ def run_ui_app_update_test(browser, url):
     p_en.wait_for_timeout(850)
     p_en.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: 'Android 17 support and in-app updates', publishedAt: '2026-12-30T00:00:00Z'
       };
@@ -3644,7 +3644,7 @@ def run_ui_app_update_test(browser, url):
     en_text = p_en.locator('#sheetContent').inner_text()
     check('New Version Available' in en_text and 'Current version' in en_text and 'Latest version' in en_text
           and "What's New" in en_text and p_en.locator('#updateSheetPrimary').inner_text() == 'Download & Install'
-          and 'New version v1.0.20 · 2.0 MB' in p_en.locator('#updateSheetStatus').inner_text(),
+          and 'New version v1.0.21 · 2.0 MB' in p_en.locator('#updateSheetStatus').inner_text(),
           "英文更新面板、版本标签、更新内容与按钮翻译正确", en_text[:320])
     p_en.screenshot(path=os.path.join(SHOTS, "update_05_en.png"))
     check(not errs_en, "英文更新流程无 JS 报错", errs_en)
@@ -3661,7 +3661,7 @@ def run_ui_app_update_test(browser, url):
     p_tw.wait_for_timeout(850)
     p_tw.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: '• 支援 Android 17（API 37）\\n• 新增 GitHub Release 應用內更新與安裝流程，並在設定頁顯示目前版本與最新版本',
         publishedAt: '2026-12-30T00:00:00Z'
@@ -3709,9 +3709,9 @@ def run_ui_update_extras_test(browser, url):
     ctx.add_init_script(build_real_mock("豆包奶豆"))
     ctx.add_init_script("""
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
         hasUpdate: true, apkSize: 2097152,
-        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.21',
         notes: '修复返回键与证书校验', publishedAt: '2026-12-30T00:00:00Z'
       };
     """)
@@ -3729,7 +3729,7 @@ def run_ui_update_extras_test(browser, url):
     page.wait_for_timeout(100)
     check(page.locator('#sheet').is_hidden()
           and page.locator('#toast').inner_text() == '已跳过此版本'
-          and page.evaluate("localStorage.getItem('cl_skipped_update_v1')") == '1.0.20',
+          and page.evaluate("localStorage.getItem('cl_skipped_update_v1')") == '1.0.21',
           "跳过此版本会关闭弹层、提示并持久化版本号",
           page.locator('#toast').inner_text())
     page.reload()
@@ -3747,7 +3747,7 @@ def run_ui_update_extras_test(browser, url):
     page.wait_for_timeout(80)
     page.locator('#sheet [data-value="open-update-page"]').click()
     page.wait_for_timeout(60)
-    check(any('releases/tag/v1.0.20' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
+    check(any('releases/tag/v1.0.21' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
           "在 GitHub 查看会调用原生 openUrl 打开 Release 页面",
           page.evaluate("window.__MOCK_OPEN_URLS__"))
     page.locator('#sheet .sheet-close').click()
@@ -3761,9 +3761,9 @@ def run_ui_update_extras_test(browser, url):
     ctx.add_init_script(build_real_mock("豆包奶豆"))
     ctx.add_init_script("""
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
-        hasUpdate: true, apkSize: 2097152, downloaded: true, downloadedVersion: '1.0.20',
-        downloadedSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
+        hasUpdate: true, apkSize: 2097152, downloaded: true, downloadedVersion: '1.0.21',
+        downloadedSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.21',
         notes: '已下载完成', publishedAt: '2026-12-30T00:00:00Z'
       };
       window.__MOCK_INSTALL_RESULT__ = {ok: true, installer: true};
@@ -3800,8 +3800,8 @@ def run_ui_update_extras_test(browser, url):
     page.wait_for_timeout(850)
     page.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
-        hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
+        hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.21',
         notes: '校验测试', publishedAt: ''
       };
       window.__MOCK_INSTALL_RESULT__ = {ok: false, code: 'invalid_apk', message: '安装包校验失败'};
@@ -3837,8 +3837,8 @@ def run_ui_update_extras_test(browser, url):
         ctx.add_init_script(build_real_mock("豆包奶豆"))
         ctx.add_init_script("""
           window.__MOCK_UPDATE_RESULT__ = {
-            ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
-            hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+            ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
+            hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.21',
             notes: '横屏设备布局与更新弹层测试', publishedAt: '2026-12-30T00:00:00Z'
           };
         """)
@@ -3879,7 +3879,7 @@ def run_ui_update_extras_test(browser, url):
               f"{label} 更新弹层可滚动到操作按钮且按钮完整可见", btn_layout)
         page.locator('#sheet [data-value="open-update-page"]').click()
         page.wait_for_timeout(60)
-        check(any('releases/tag/v1.0.20' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
+        check(any('releases/tag/v1.0.21' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
               f"{label} 更新弹层次要按钮可正常点击", page.evaluate("window.__MOCK_OPEN_URLS__"))
         page.screenshot(path=os.path.join(SHOTS, "update_layout_%dx%d.png" % (vw, vh)))
         check(not errs, f"{label} 无 JS 报错", errs)

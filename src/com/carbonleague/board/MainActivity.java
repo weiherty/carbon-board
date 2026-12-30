@@ -47,11 +47,9 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +57,9 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -71,11 +71,8 @@ import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
-import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 
@@ -1388,24 +1385,18 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 只信任随 APK 打包的官网 CA，并保留系统默认的主机名校验。
+     * 只信任随 APK 打包的官网 CA，并按证书 SAN 精确校验官网主机名。
      * 官网 ALB 按 SNI 下发证书：SNI 为 IP 时返回 SAN=117.72.210.134 的证书；未带 SNI 时返回
-     * 同一内置 CA 签发、SAN=default.domain 的默认证书。这里主动为 IP 字面量补 SNI，并仅在
-     * 证书链已通过内置 CA 校验的前提下，把 default.domain 作为 ALB 默认证书的受控回退。
+     * 同一内置 CA 签发、SAN=default.domain 的默认证书。不同 Android 版本对 IP 字面量 SNI 的
+     * 处理不一致，因此这里不再使用自定义 SSLSocketFactory 包装器（避免部分 ROM 抛异常），
+     * 而是直接使用内置 CA 的证书链校验，并在证书链通过后再校验叶证书 SAN 仅允许上述两个值。
      * GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
      */
     private void applyTrust(HttpURLConnection conn) throws Exception {
         if (conn instanceof HttpsURLConnection) {
             HttpsURLConnection h = (HttpsURLConnection) conn;
             h.setSSLSocketFactory(getOfficialSocketFactory());
-            h.setHostnameVerifier(new HostnameVerifier() {
-                @Override
-                public boolean verify(String hostname, SSLSession session) {
-                    HostnameVerifier standard = HttpsURLConnection.getDefaultHostnameVerifier();
-                    if (standard.verify(OFFICIAL_HOST, session)) return true;
-                    return standard.verify(OFFICIAL_ALB_FALLBACK_HOST, session);
-                }
-            });
+            h.setHostnameVerifier(new OfficialHostnameVerifier());
         }
     }
 
@@ -1571,7 +1562,7 @@ public class MainActivity extends Activity {
                     tmf.init(ks);
                     SSLContext sc = SSLContext.getInstance("TLS");
                     sc.init(null, tmf.getTrustManagers(), null);
-                    officialSocketFactory = new SniSocketFactory(sc.getSocketFactory(), OFFICIAL_HOST);
+                    officialSocketFactory = sc.getSocketFactory();
                 }
             }
         }
@@ -1579,48 +1570,35 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 标准 HttpsURLConnection 不会给 IP 字面量发送 SNI，而官网 ALB 依赖 SNI 选择 IP 证书。
-     * 该包装器在握手前显式设置 SNI；主机名与证书链仍由系统默认逻辑校验。
+     * 证书链已由内置官网 CA 校验通过；这里再精确校验叶证书 SAN，仅允许：
+     * - IP 117.72.210.134（带 SNI 时 ALB 下发）
+     * - DNS default.domain（未带 SNI 时同一 CA 签发的 ALB 默认证书）
+     * 直接解析 SAN 而不依赖系统默认 HostnameVerifier，避免不同 Android 版本差异导致刷新失败。
      */
-    private static final class SniSocketFactory extends SSLSocketFactory {
-        private final SSLSocketFactory delegate;
-        private final String serverName;
-
-        SniSocketFactory(SSLSocketFactory delegate, String serverName) {
-            this.delegate = delegate;
-            this.serverName = serverName;
-        }
-
-        private SSLSocket configure(SSLSocket socket) {
-            SSLParameters params = socket.getSSLParameters();
+    private static final class OfficialHostnameVerifier implements HostnameVerifier {
+        @Override
+        public boolean verify(String hostname, SSLSession session) {
             try {
-                params.setServerNames(Collections.singletonList(new SNIHostName(serverName)));
-            } catch (IllegalArgumentException e) {
-                // 不降级校验：若平台拒绝该 SNI，后续仍按默认证书与主机名校验处理。
+                Certificate[] certs = session.getPeerCertificates();
+                if (certs == null || certs.length == 0 || !(certs[0] instanceof X509Certificate)) {
+                    return false;
+                }
+                Collection<List<?>> sans = ((X509Certificate) certs[0]).getSubjectAlternativeNames();
+                if (sans == null) return false;
+                for (List<?> san : sans) {
+                    if (san == null || san.size() < 2) continue;
+                    Object typeObj = san.get(0);
+                    Object valueObj = san.get(1);
+                    if (!(typeObj instanceof Integer) || !(valueObj instanceof String)) continue;
+                    int type = (Integer) typeObj;
+                    String value = ((String) valueObj).trim().toLowerCase(Locale.ROOT);
+                    if (type == 7 && OFFICIAL_HOST.equals(value)) return true; // IP SAN
+                    if (type == 2 && OFFICIAL_ALB_FALLBACK_HOST.equals(value)) return true; // DNS SAN
+                }
+            } catch (Exception e) {
+                return false;
             }
-            socket.setSSLParameters(params);
-            return socket;
-        }
-
-        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
-        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
-        @Override public Socket createSocket() throws IOException {
-            return configure((SSLSocket) delegate.createSocket());
-        }
-        @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
-            return configure((SSLSocket) delegate.createSocket(s, host, port, autoClose));
-        }
-        @Override public Socket createSocket(String host, int port) throws IOException {
-            return configure((SSLSocket) delegate.createSocket(host, port));
-        }
-        @Override public Socket createSocket(String host, int port, java.net.InetAddress localHost, int localPort) throws IOException {
-            return configure((SSLSocket) delegate.createSocket(host, port, localHost, localPort));
-        }
-        @Override public Socket createSocket(java.net.InetAddress host, int port) throws IOException {
-            return configure((SSLSocket) delegate.createSocket(host, port));
-        }
-        @Override public Socket createSocket(java.net.InetAddress address, int port, java.net.InetAddress localAddress, int localPort) throws IOException {
-            return configure((SSLSocket) delegate.createSocket(address, port, localAddress, localPort));
+            return false;
         }
     }
 

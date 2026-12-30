@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
     <!--
         Android 17（targetSdk 37）默认启用证书透明度（CT）校验。
         官网证书由内部 CA（alb-outbound-gateway CA）签发，未进入公共 CT 日志；
