@@ -151,7 +151,10 @@
     sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5v14M7 19l-3-3M7 19l3-3M17 19V5M17 5l-3 3M17 5l3 3"/></svg>',
     quota: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L4.8 13H11l-1 8.5L19.2 11H13l0-8.5z"/></svg>',
     upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4.5 15.5v2.2c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2v-2.2"/></svg>',
-    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12.5h5M9.5 16h4"/></svg>'
+    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12.5h5M9.5 16h4"/></svg>',
+    replay: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.4"/><path d="M10 8.4l5.3 3.6-5.3 3.6z" fill="currentColor" stroke="none"/></svg>',
+    chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.2h16"/><path d="M5.2 15.4l4.3-5 3.4 2.9 5.7-6.3"/></svg>',
+    arrowLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>'
   };
 
   /* ---------------- settings / i18n / theme ---------------- */
@@ -235,6 +238,9 @@
   var localizingDom = false;
   var currentResolvedLang = 'zh';
   var openDetailRef = null;
+  var matchState = null;
+  var matchSeq = 0;
+  var analysisSeq = 0;
   var i18nTextRecords = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   var i18nAttrRecords = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
 
@@ -2399,6 +2405,9 @@
     careerState = null;
     fortnightSeq++;
     fortnightState = null;
+    matchSeq++;
+    analysisSeq++;
+    matchState = null;
     updateToTop();
   }
 
@@ -2629,6 +2638,11 @@
       '<div class="detail-desc' + (s.description ? '' : ' empty') + '"' + (s.description ? ' data-no-i18n' : '') + '>' + (s.description ? esc(s.description) : '暂无策略说明') + '</div>' +
       '<div class="section-label">关键数据</div>' +
       '<div class="stat-grid">' + stats + '</div>' +
+      '<button type="button" class="match-entry" data-act="matches" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">' +
+        '<span class="match-entry-ico">' + ICONS.replay + '</span>' +
+        '<span class="match-entry-txt"><b>对局回放 · 战术分析</b><small>查看最近对局，内置播放回放与关键数据拆解</small></span>' +
+        '<span class="match-entry-arrow">' + ICONS.chev + '</span>' +
+      '</button>' +
       boardRanks +
       tracks +
       '<div class="section-label">策略信息</div>' +
@@ -2641,6 +2655,1013 @@
     openSheet(html, game, 'detail');
     if (game === 'tanks') startTankRankStats(s);
     paintDetailTiming(game, s.id);
+  }
+
+/* ---------------- 对局回放 · 战术分析 ---------------- */
+  var TANK_TYPE_NAMES = { cruiser: '巡航型', scout: '轻骑型', sniper: '狙击型', barrage: '弹幕型', heavy: '重装型', assault: '突击型' };
+
+  function sameId(a, b) {
+    return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b);
+  }
+  function matchInt(v) {
+    var n = numOrNull(v);
+    return n === null ? '—' : fmtInt(n);
+  }
+  function matchDurationSecText(v) {
+    var n = numOrNull(v);
+    if (n === null) return '—';
+    if (n < 60) return fmtPlainFixed(n, 1) + ' 秒';
+    var m = Math.floor(n / 60);
+    return m + ' 分 ' + Math.round(n - m * 60) + ' 秒';
+  }
+  function tankTypeName(type) {
+    if (!type) return '—';
+    return TANK_TYPE_NAMES[type] || String(type);
+  }
+  function tankFinishLabel(reason) {
+    var map = { last_survivor: '最后生还', elimination: '淘汰结束', timeout: '超时结束', time_limit: '超时结束', draw: '平局', platform_error: '平台错误' };
+    return reason ? (map[reason] || String(reason)) : '—';
+  }
+  function tankCauseLabel(cause) {
+    var map = { bullet: '被击毁', collision: '碰撞', zone: '安全区', storm: '风暴', timeout: '超时', self_destruct: '自毁', out_of_bounds: '出界' };
+    return cause ? (map[cause] || String(cause)) : '被淘汰';
+  }
+  function deathCauseLabel(cause) {
+    var map = { collision: '碰撞', storm: '风暴', zone: '安全区', bullet: '被击毁', carbon: '碳耗尽', unknown: '原因未知' };
+    return cause ? (map[cause] || String(cause)) : '原因未知';
+  }
+  function mrEndReasonLabel(reason) {
+    var map = { elimination: '消灭对手', stalemate: '僵局', draw: '平局', inactivity_draw: '消极平局', timeout: '超时', time_limit: '超时', max_cycles: '达到回合上限', platform_error: '平台错误' };
+    return reason ? (map[reason] || String(reason)) : '—';
+  }
+  function compactNum(v) {
+    var n = Number(v) || 0;
+    if (Math.abs(n) >= 10000) return (n / 1000).toFixed(0) + 'k';
+    if (Math.abs(n) >= 1000) return (n / 1000).toFixed(1) + 'k';
+    return String(Math.round(n));
+  }
+  function defaultTankTrack(s) {
+    var best = null, bestGames = -1;
+    if (s && Array.isArray(s.subs)) {
+      for (var i = 0; i < s.subs.length; i++) {
+        var key = String(s.subs[i].key || '');
+        if (key !== '2' && key !== '4' && key !== '6') continue;
+        var games = Number(s.subs[i].games) || 0;
+        if (games > bestGames) { best = key; bestGames = games; }
+      }
+    }
+    return best || '2';
+  }
+  function tankTrackList(s) {
+    var keys = [];
+    if (s && Array.isArray(s.subs)) {
+      for (var i = 0; i < s.subs.length; i++) {
+        var key = String(s.subs[i].key || '');
+        if ((key === '2' || key === '4' || key === '6') && keys.indexOf(key) < 0) keys.push(key);
+      }
+    }
+    if (!keys.length) keys.push('2');
+    keys.sort(function (a, b) { return Number(a) - Number(b); });
+    return keys;
+  }
+
+  function carbonRatingFor(m, r, side) {
+    var elo = (r && r.elo) || {};
+    var before = numOrNull(elo[side + '_before']);
+    var after = numOrNull(elo[side + '_after']);
+    if (before === null) before = numOrNull(m['rating_' + side + '_before']);
+    if (after === null) after = numOrNull(m['rating_' + side + '_after']);
+    if (before === null || after === null) return null;
+    return { before: before, after: after, delta: after - before };
+  }
+  function ratingShortText(rating) {
+    if (!rating) return '评分未计入';
+    return '评分 ' + fmtPlainFixed(rating.before, 1) + ' → ' + fmtPlainFixed(rating.after, 1) + ' (' + fmtPlainSigned(rating.delta, 1) + ')';
+  }
+
+  function carbonMatchEntries(m, sid) {
+    var out = [];
+    if (!m || !Array.isArray(m.result)) return out;
+    var focus = sameId(m.a, sid) ? 'a' : (sameId(m.b, sid) ? 'b' : '');
+    if (!focus) return out;
+    var opp = focus === 'a' ? 'b' : 'a';
+    var games = Array.isArray(m.matching_games) && m.matching_games.length ? m.matching_games : m.result.map(function (_, i) { return i + 1; });
+    for (var i = 0; i < games.length; i++) {
+      var no = Number(games[i]);
+      var r = m.result[no - 1];
+      if (!r) continue;
+      var winner = r.winner;
+      var outcome = (winner === 'a' || winner === 'b') ? (winner === focus ? 'win' : 'loss') : 'draw';
+      out.push({
+        game: 'carbon', match: m, gameNo: no, matchId: m.id, uid: String(m.id) + ':' + no,
+        outcome: outcome,
+        myName: focus === 'a' ? (m.name_a || '本策略') : (m.name_b || '本策略'),
+        oppName: focus === 'a' ? (m.name_b || '对手') : (m.name_a || '对手'),
+        myScore: r.scores ? numOrNull(r.scores[focus]) : null,
+        oppScore: r.scores ? numOrNull(r.scores[opp]) : null,
+        myRating: carbonRatingFor(m, r, focus),
+        oppRating: carbonRatingFor(m, r, opp),
+        steps: numOrNull(r.steps),
+        duration: numOrNull(r.duration_seconds),
+        resultEntry: r, dateTs: m.finished || m.created,
+        replayAvailable: m.replay_available !== 0 && m.replay_available !== false && !(r.statuses && r.statuses[focus] && r.statuses[focus] !== 'DONE')
+      });
+    }
+    return out;
+  }
+
+  function tankMatchEntry(m, sid) {
+    if (!m || !m.result) return null;
+    var parts = Array.isArray(m.participants) ? m.participants : [];
+    var standings = Array.isArray(m.result.standings) ? m.result.standings : [];
+    var focus = null;
+    for (var i = 0; i < standings.length; i++) if (sameId(standings[i].id, sid)) { focus = standings[i]; break; }
+    if (!focus) return null;
+    var total = standings.length || parts.length || (Number(m.track) || 2);
+    var rank = numOrNull(focus.rank);
+    var outcome = (sameId(m.result.winnerId, sid) || rank === 1) ? 'win' : 'loss';
+    var myName = focus.name || '本策略';
+    var opps = [];
+    for (var j = 0; j < standings.length; j++) {
+      if (!sameId(standings[j].id, sid)) opps.push(standings[j].name || '选手');
+    }
+    if (!opps.length) {
+      for (var k = 0; k < parts.length; k++) {
+        if (!sameId(parts[k].id, sid)) opps.push(parts[k].name || '选手');
+      }
+    }
+    var rating = null;
+    if (focus.ratingBefore !== null && focus.ratingBefore !== undefined && focus.ratingAfter !== null && focus.ratingAfter !== undefined) {
+      rating = { before: Number(focus.ratingBefore), after: Number(focus.ratingAfter), delta: numOrNull(focus.ratingDelta) };
+      if (rating.delta === null) rating.delta = rating.after - rating.before;
+    }
+    return {
+      game: 'tanks', match: m, gameNo: 1, matchId: m.id, uid: String(m.id) + ':1',
+      outcome: outcome, rank: rank, total: total, standing: focus,
+      myName: myName, oppNames: opps.join('、') || '其他选手', oppCount: Math.max(0, total - 1),
+      myRating: rating,
+      duration: numOrNull(m.result.time), dateTs: m.finished || m.started || m.created,
+      replayAvailable: m.replay_available !== false && m.replay_available !== 0 && m.state !== 'running' && m.result.finishReason !== 'platform_error'
+    };
+  }
+
+  function mrMatchEntry(m, sid) {
+    if (!m || !m.result) return null;
+    var focusIsA = sameId(m.a, sid);
+    var focusIsB = sameId(m.b, sid);
+    if (!focusIsA && !focusIsB) return null;
+    var myName = focusIsA ? (m.blue || '本策略') : (m.red || '本策略');
+    var oppName = focusIsA ? (m.red || '对手') : (m.blue || '对手');
+    var winner = m.result.winner;
+    var mySeat = focusIsA ? 0 : 1;
+    var outcome = (winner === 0 || winner === 1) ? (winner === mySeat ? 'win' : 'loss') : 'draw';
+    var before = numOrNull(focusIsA ? m.rating_a_before : m.rating_b_before);
+    var after = numOrNull(focusIsA ? m.rating_a_after : m.rating_b_after);
+    var rating = (before !== null && after !== null) ? { before: before, after: after, delta: after - before } : null;
+    return {
+      game: 'mr', match: m, gameNo: 1, matchId: m.id, uid: String(m.id) + ':1',
+      outcome: outcome, focusIsA: focusIsA, mySeat: mySeat,
+      myName: myName, oppName: oppName, myRating: rating,
+      duration: numOrNull(m.result.elapsedSeconds),
+      dateTs: m.finished || m.started || m.created,
+      replayAvailable: m.state !== 'running' && m.replay_available !== false && m.replay_available !== 0 && m.result.endReason !== 'platform_error'
+    };
+  }
+
+  function buildMatchEntries(game, data, sid) {
+    var rows = (data && Array.isArray(data.matches)) ? data.matches : [];
+    var out = [];
+    var ms = matchState;
+    for (var i = 0; i < rows.length; i++) {
+      var m = rows[i];
+      if (!m || !m.result) continue;
+      if (game === 'carbon') {
+        out = out.concat(carbonMatchEntries(m, sid));
+      } else if (game === 'tanks') {
+        if (ms && m.track !== undefined && m.track !== null && String(m.track) !== String(ms.track)) continue;
+        var te = tankMatchEntry(m, sid);
+        if (te) out.push(te);
+      } else {
+        var me = mrMatchEntry(m, sid);
+        if (me) out.push(me);
+      }
+    }
+    return out;
+  }
+
+  function matchListPath(ms) {
+    var path;
+    if (ms.game === 'carbon') {
+      path = '/api/matches?strategy=' + encodeURIComponent(ms.sid);
+      if (ms.outcome !== 'all') path += '&outcome=' + encodeURIComponent(ms.outcome);
+      if (ms.next !== null && ms.next !== undefined && ms.next !== '') path += '&before=' + encodeURIComponent(ms.next);
+    } else if (ms.game === 'tanks') {
+      path = '/api/tanks/matches?size=' + encodeURIComponent(ms.track) + '&strategy=' + encodeURIComponent(ms.sid);
+      if (ms.outcome !== 'all') path += '&outcome=' + encodeURIComponent(ms.outcome);
+      if (ms.next !== null && ms.next !== undefined && ms.next !== '') path += '&before=' + encodeURIComponent(ms.next);
+    } else {
+      path = '/api/microrts/matches?strategy=' + encodeURIComponent(ms.sid);
+      if (ms.outcome !== 'all') path += '&outcome=' + encodeURIComponent(ms.outcome);
+      if (ms.next !== null && ms.next !== undefined && ms.next !== '') path += '&offset=' + encodeURIComponent(ms.next);
+    }
+    return path;
+  }
+
+  function openMatchesSheet(game, sid) {
+    var s = findStrategy(game, sid);
+    if (!s) { toast('策略不存在或已刷新，请重试'); return; }
+    matchSeq++;
+    analysisSeq++;
+    openDetailRef = null;
+    matchState = {
+      game: game, sid: String(sid), name: s.name || '', view: 'list',
+      outcome: 'all',
+      track: game === 'tanks' ? defaultTankTrack(s) : '',
+      tracks: game === 'tanks' ? tankTrackList(s) : null,
+      entries: [], next: null, loading: false, loaded: false, error: null,
+      loadSeq: 0, current: null,
+      analysisLoading: false, analysisError: null, analysis: null
+    };
+    paintMatchesSheet();
+    loadMatches(true);
+  }
+
+  function matchOutcomeLabel(game, outcome) {
+    if (game === 'tanks') return outcome === 'win' ? '夺冠' : '未夺冠';
+    if (outcome === 'win') return '获胜';
+    if (outcome === 'loss') return '落败';
+    return '平局';
+  }
+
+  function matchCardHtml(entry, index) {
+    var game = entry.game;
+    var badgeCls = entry.outcome === 'win' ? 'win' : (entry.outcome === 'draw' ? 'draw' : 'loss');
+    var badgeText = game === 'tanks'
+      ? (entry.outcome === 'win' ? '夺冠' : ('第 ' + (entry.rank === null ? '—' : entry.rank) + ' 名'))
+      : matchOutcomeLabel(game, entry.outcome);
+    var top = '', pair = '', meta = '';
+    if (game === 'carbon') {
+      var r = entry.resultEntry;
+      top = '<span class="match-time">' + esc(fmtTimeShort(entry.dateTs)) + '</span><span>第 ' + entry.gameNo + ' 局</span>' +
+        (entry.steps !== null ? '<span>' + matchInt(entry.steps) + ' 回合</span>' : '') +
+        (entry.duration !== null ? '<span>' + esc(matchDurationSecText(entry.duration)) + '</span>' : '');
+      var myScoreCls = entry.outcome === 'win' ? ' class="win"' : '';
+      pair = '<div class="match-side ours"><small>本策略</small><b data-no-i18n>' + esc(entry.myName) + '</b></div>' +
+        '<div class="match-score"><b' + myScoreCls + '>' + (entry.myScore === null ? '—' : fmtFixed(entry.myScore, 1)) + '</b><span class="mid">:</span><b>' + (entry.oppScore === null ? '—' : fmtFixed(entry.oppScore, 1)) + '</b></div>' +
+        '<div class="match-side right"><small>对手</small><b data-no-i18n>' + esc(entry.oppName) + '</b></div>';
+      var bits = [];
+      if (entry.myRating) bits.push('评分 ' + fmtPlainFixed(entry.myRating.before, 1) + ' → ' + fmtPlainFixed(entry.myRating.after, 1) + ' (' + fmtPlainSigned(entry.myRating.delta, 1) + ')');
+      meta = bits.join(' · ');
+    } else if (game === 'tanks') {
+      var tm = entry.match;
+      top = '<span class="match-time">' + esc(fmtTimeShort(entry.dateTs)) + '</span><span>' + (numOrNull(tm.track) || 2) + ' 人混战</span>' +
+        (entry.duration !== null ? '<span>' + esc(matchDurationSecText(entry.duration)) + '</span>' : '');
+      pair = '<div class="match-side ours"><small>本策略</small><b data-no-i18n>' + esc(entry.myName) + '</b></div>' +
+        '<div class="match-score"><b' + (entry.outcome === 'win' ? ' class="win"' : '') + '>#' + (entry.rank === null ? '—' : entry.rank) + '</b><span class="mid">/</span><b>' + esc(String(entry.total)) + '</b></div>' +
+        '<div class="match-side right"><small>其他选手</small><b data-no-i18n>' + esc(entry.oppNames) + '</b></div>';
+      var tbits = [];
+      if (entry.standing) tbits.push(tankTypeName(entry.standing.tankType));
+      if (entry.myRating) tbits.push('评分 ' + fmtPlainFixed(entry.myRating.before, 1) + ' → ' + fmtPlainFixed(entry.myRating.after, 1) + ' (' + fmtPlainSigned(entry.myRating.delta, 1) + ')');
+      meta = tbits.join(' · ');
+    } else {
+      var mm = entry.match;
+      var mr = mm.result;
+      top = '<span class="match-time">' + esc(fmtTimeShort(entry.dateTs)) + '</span><span data-no-i18n>' + esc(mm.map || '地图') + '</span>' +
+        (entry.duration !== null ? '<span>' + esc(matchDurationSecText(entry.duration)) + '</span>' : '');
+      pair = '<div class="match-side ours"><small>本策略</small><b data-no-i18n>' + esc(entry.myName) + '</b></div>' +
+        '<div class="match-score"><b' + (entry.outcome === 'win' ? ' class="win"' : '') + '>' + esc(matchOutcomeLabel(game, entry.outcome)) + '</b></div>' +
+        '<div class="match-side right"><small>对手</small><b data-no-i18n>' + esc(entry.oppName) + '</b></div>';
+      var mbits = [];
+      if (mr && mr.endReason) mbits.push('结束：' + mrEndReasonLabel(mr.endReason));
+      if (entry.myRating) mbits.push('评分 ' + fmtPlainFixed(entry.myRating.before, 1) + ' → ' + fmtPlainFixed(entry.myRating.after, 1) + ' (' + fmtPlainSigned(entry.myRating.delta, 1) + ')');
+      else if (mm.rating_excluded) mbits.push('评分未计入');
+      meta = mbits.join(' · ');
+    }
+    var replayBtn;
+    if (entry.replayAvailable) {
+      replayBtn = '<button type="button" class="btn primary small" data-act="replay" data-index="' + index + '">▶ 看回放</button>';
+    } else {
+      replayBtn = '<button type="button" class="btn primary small" disabled>暂无回放</button>';
+    }
+    return '<div class="match-card" data-match-uid="' + esc(entry.uid) + '">' +
+      '<div class="match-card-top">' + top + '<span class="match-badge ' + badgeCls + '">' + esc(badgeText) + '</span></div>' +
+      '<div class="match-pair">' + pair + '</div>' +
+      (meta ? '<div class="match-meta">' + esc(meta) + '</div>' : '') +
+      '<div class="match-actions">' +
+        '<button type="button" class="btn ghost small" data-act="match-analyze" data-index="' + index + '">' + ICONS.chart + '<span>战术分析</span></button>' +
+        replayBtn +
+      '</div>' +
+    '</div>';
+  }
+
+  function matchListBodyHtml() {
+    var ms = matchState;
+    if (!ms) return '';
+    if (ms.loading && !ms.entries.length) {
+      return '<div class="fn-loading"><span class="fn-spin"></span>正在读取对局…</div>';
+    }
+    if (ms.error && !ms.entries.length) {
+      return '<div class="fn-state"><h3>对局读取失败</h3><p>' + esc(ms.error) + '</p><button type="button" class="btn ghost small" data-match-retry>重新加载</button></div>';
+    }
+    if (!ms.entries.length) {
+      var emptyText = ms.outcome === 'all' ? '还没有可查看的对局' : '该筛选条件下没有对局';
+      if (ms.game === 'tanks' && ms.tracks && ms.tracks.length > 1) emptyText += '，可切换其他赛道看看';
+      return '<div class="fn-empty">' + esc(emptyText) + '</div>';
+    }
+    var html = '';
+    for (var i = 0; i < ms.entries.length; i++) html += matchCardHtml(ms.entries[i], i);
+    if (ms.error) {
+      html += '<div class="an-note">加载更多失败：' + esc(ms.error) + '</div>';
+    }
+    if (ms.next !== null && ms.next !== undefined && ms.next !== '') {
+      html += '<button type="button" class="btn ghost small block match-load-more" data-match-more' + (ms.loading ? ' disabled' : '') + '>' + (ms.loading ? '加载中…' : '加载更多') + '</button>';
+    }
+    return html;
+  }
+
+  function updateMatchListBody() {
+    if (!matchState) return;
+    var el = $('matchListBody');
+    if (!el) return;
+    el.innerHTML = matchListBodyHtml();
+    if (needsLocalize()) localizeNode(el);
+  }
+
+  function paintMatchesSheet() {
+    var ms = matchState;
+    if (!ms) return;
+    var meta = GAME_META[ms.game];
+    var isTank = ms.game === 'tanks';
+    var outcomes = [{ key: 'all', label: '全部' }];
+    if (isTank) {
+      outcomes.push({ key: 'win', label: '夺冠' });
+      outcomes.push({ key: 'loss', label: '未夺冠' });
+    } else {
+      outcomes.push({ key: 'win', label: '获胜' });
+      outcomes.push({ key: 'loss', label: '落败' });
+      outcomes.push({ key: 'draw', label: '平局' });
+    }
+    var tabs = '';
+    for (var i = 0; i < outcomes.length; i++) {
+      tabs += '<button type="button" data-match-outcome="' + outcomes[i].key + '" aria-pressed="' + (ms.outcome === outcomes[i].key ? 'true' : 'false') + '">' + outcomes[i].label + '</button>';
+    }
+    var trackHtml = '';
+    if (isTank && ms.tracks && ms.tracks.length > 1) {
+      var th = '';
+      for (var j = 0; j < ms.tracks.length; j++) {
+        th += '<button type="button" data-match-track="' + esc(ms.tracks[j]) + '" aria-pressed="' + (ms.track === ms.tracks[j] ? 'true' : 'false') + '">' + esc(ms.tracks[j]) + ' 人</button>';
+      }
+      trackHtml = '<div class="fn-tabs match-track-tabs" role="group" aria-label="按赛道筛选">' + th + '</div>';
+    }
+    var html =
+      '<div class="match-screen">' +
+        '<div class="sheet-head match-head">' +
+          '<button type="button" class="icon-btn match-back-btn" data-act="matches-back" aria-label="返回策略">' + ICONS.arrowLeft + '</button>' +
+          '<div class="match-head-main">' +
+            '<h2>对局回放 · 分析</h2>' +
+            '<div class="sub"><span data-no-i18n>' + esc(ms.name) + '</span> · ' + esc(meta.full) + '</div>' +
+          '</div>' +
+          '<button type="button" class="icon-btn sheet-close" data-act="close" aria-label="关闭">' + ICONS.close + '</button>' +
+        '</div>' +
+        '<div class="fn-tabs match-outcome-tabs" role="group" aria-label="按结果筛选">' + tabs + '</div>' +
+        trackHtml +
+        '<div id="matchListBody" class="match-list-body">' + matchListBodyHtml() + '</div>' +
+      '</div>';
+    openSheet(html, ms.game, 'matches');
+  }
+
+  function loadMatches(reset) {
+    var ms = matchState;
+    if (!ms) return;
+    if (!reset && ms.loading) return;
+    if (reset) {
+      ms.entries = [];
+      ms.next = null;
+      ms.error = null;
+      ms.loaded = false;
+    }
+    ms.loading = true;
+    ms.error = null;
+    var seq = ++ms.loadSeq;
+    if (ms.view === 'list') updateMatchListBody();
+    var path = matchListPath(ms);
+    api('GET', path).then(function (data) {
+      if (matchState !== ms || ms.loadSeq !== seq) return;
+      var fresh = buildMatchEntries(ms.game, data, ms.sid);
+      var seen = {};
+      for (var i = 0; i < ms.entries.length; i++) seen[ms.entries[i].uid] = 1;
+      for (var j = 0; j < fresh.length; j++) {
+        if (seen[fresh[j].uid]) continue;
+        seen[fresh[j].uid] = 1;
+        ms.entries.push(fresh[j]);
+      }
+      var nextVal = ms.game === 'mr' ? (data ? data.next_offset : null) : (data ? data.next_before : null);
+      if (nextVal !== null && nextVal !== undefined && nextVal !== '' && nextVal !== ms.next) ms.next = nextVal;
+      else ms.next = null;
+      ms.loaded = true;
+      ms.loading = false;
+      if (ms.view === 'list') updateMatchListBody();
+    }, function (err) {
+      if (matchState !== ms || ms.loadSeq !== seq) return;
+      ms.loading = false;
+      ms.error = (err && err.message) ? err.message : '读取对局失败';
+      if (ms.view === 'list') updateMatchListBody();
+    });
+  }
+
+  function reloadMatchesForFilter() {
+    var ms = matchState;
+    if (!ms) return;
+    ms.next = null;
+    ms.entries = [];
+    ms.error = null;
+    ms.loading = false;
+    ms.loadSeq++;
+    paintMatchesSheet();
+    loadMatches(true);
+  }
+
+  function openMatchAnalysis(index) {
+    var ms = matchState;
+    if (!ms || !ms.entries[index]) return;
+    var entry = ms.entries[index];
+    ms.current = entry;
+    ms.view = 'analysis';
+    ms.analysis = null;
+    ms.analysisError = null;
+    ms.analysisLoading = entry.game === 'carbon';
+    var seq = ++analysisSeq;
+    paintAnalysisSheet();
+    if (entry.game === 'carbon') loadCarbonSummary(entry, seq);
+  }
+
+  function backToMatchList() {
+    var ms = matchState;
+    if (!ms) return;
+    analysisSeq++;
+    ms.view = 'list';
+    ms.current = null;
+    ms.analysis = null;
+    ms.analysisError = null;
+    ms.analysisLoading = false;
+    paintMatchesSheet();
+  }
+
+  function loadCarbonSummary(entry, seq) {
+    var path = '/api/summary/' + encodeURIComponent(entry.matchId) + '/' + entry.gameNo;
+    api('GET', path).then(function (data) {
+      if (!matchState || matchState.view !== 'analysis' || matchState.current !== entry || seq !== analysisSeq) return;
+      matchState.analysisLoading = false;
+      matchState.analysis = data;
+      paintAnalysisSheet();
+    }, function (err) {
+      if (!matchState || matchState.view !== 'analysis' || matchState.current !== entry || seq !== analysisSeq) return;
+      matchState.analysisLoading = false;
+      matchState.analysisError = (err && err.message) ? err.message : '读取分析数据失败';
+      paintAnalysisSheet();
+    });
+  }
+
+  function paintAnalysisSheet() {
+    var ms = matchState;
+    if (!ms || !ms.current) return;
+    var entry = ms.current;
+    var meta = GAME_META[ms.game];
+    var body = '';
+    if (entry.game === 'carbon') {
+      if (ms.analysisLoading) body = '<div class="fn-loading"><span class="fn-spin"></span>正在分析对局数据…</div>';
+      else if (ms.analysisError) body = carbonFallbackAnalysisHtml(entry, ms.analysisError);
+      else if (ms.analysis) body = carbonAnalysisHtml(entry, ms.analysis);
+      else body = carbonFallbackAnalysisHtml(entry, '暂无分析数据');
+    } else if (entry.game === 'tanks') {
+      body = tankAnalysisHtml(entry);
+    } else {
+      body = mrAnalysisHtml(entry);
+    }
+    var html =
+      '<div class="match-screen">' +
+        '<div class="sheet-head match-head">' +
+          '<button type="button" class="icon-btn match-back-btn" data-act="match-back-list" aria-label="返回对局列表">' + ICONS.arrowLeft + '</button>' +
+          '<div class="match-head-main">' +
+            '<h2>战术分析</h2>' +
+            '<div class="sub"><span data-no-i18n>' + esc(ms.name) + '</span> · ' + esc(meta.full) + ' · ' + esc(fmtTimeShort(entry.dateTs)) + '</div>' +
+          '</div>' +
+          '<button type="button" class="icon-btn sheet-close" data-act="close" aria-label="关闭">' + ICONS.close + '</button>' +
+        '</div>' +
+        body +
+      '</div>';
+    openSheet(html, ms.game, 'analysis');
+  }
+
+  function officialReplayUrl(game, matchId, gameNo, step) {
+    var base = 'https://117.72.210.134';
+    var n = numOrNull(step);
+    var stepQ = (n !== null && n > 0) ? ('&step=' + Math.floor(n)) : '';
+    if (game === 'carbon') {
+      return base + '/replay/' + encodeURIComponent(matchId) + '/' + encodeURIComponent(gameNo || 1) + '?classic=1&layout=studio-20261208' + stepQ;
+    }
+    if (game === 'tanks') {
+      return base + '/tanks/?watch=' + encodeURIComponent(matchId) + ((n !== null && n > 0) ? ('&step=' + Math.floor(n)) : '');
+    }
+    return base + '/microrts/replay/' + encodeURIComponent(matchId) + ((n !== null && n > 0) ? ('?step=' + Math.floor(n)) : '');
+  }
+
+  function openReplayForEntry(entry, step) {
+    if (!entry) return;
+    var st = numOrNull(step);
+    if (st === null || st < 0) st = 0;
+    if (window.Native && typeof window.Native.openReplay === 'function') {
+      try {
+        window.Native.openReplay(entry.game, entry.matchId, entry.gameNo || 1, Math.floor(st));
+        return;
+      } catch (e) { /* 回退到浏览器打开 */ }
+    }
+    var url = officialReplayUrl(entry.game, entry.matchId, entry.gameNo || 1, st);
+    if (window.Native && typeof window.Native.openUrl === 'function') {
+      window.Native.openUrl(url);
+      toast('已在新页面打开回放');
+    } else if (window.open) {
+      try { window.open(url, '_blank'); } catch (e2) { toast(url); }
+    } else {
+      toast('回放地址：' + url);
+    }
+  }
+
+  function replayButtonHtml(entry, step, label, cls) {
+    if (!entry.replayAvailable) {
+      return '<button type="button" class="btn ' + (cls || 'primary') + ' small block" disabled>本局暂无回放</button>';
+    }
+    var attr = ' data-act="replay-current" data-step="' + (Number(step) || 0) + '"';
+    return '<button type="button" class="btn ' + (cls || 'primary') + ' small block"' + attr + '>' + (label || '▶ 从头观看回放') + '</button>';
+  }
+
+  function carbonHeroHtml(entry, hasDetail) {
+    var m = entry.match, r = entry.resultEntry;
+    var focusSide = sameId(m.a, matchState.sid) ? 'a' : 'b';
+    var oppSide = focusSide === 'a' ? 'b' : 'a';
+    var outcome = (r.winner === 'a' || r.winner === 'b') ? (r.winner === focusSide ? 'win' : 'loss') : 'draw';
+    var outcomeText = outcome === 'win' ? '本策略获胜' : (outcome === 'loss' ? '本策略落败' : '平局');
+    var bits = [];
+    bits.push('第 ' + entry.gameNo + ' 局');
+    if (entry.steps !== null) bits.push(matchInt(entry.steps) + ' 回合');
+    if (entry.duration !== null) bits.push(matchDurationSecText(entry.duration));
+    bits.push(fmtTimeShort(entry.dateTs));
+    var myRating = carbonRatingFor(m, r, focusSide);
+    var oppRating = carbonRatingFor(m, r, oppSide);
+    return '<div class="an-hero">' +
+      '<div class="an-hero-top"><span class="tag">Carbon 捕碳</span><span class="an-outcome ' + outcome + '">' + esc(outcomeText) + '</span></div>' +
+      '<div class="an-scoreline">' +
+        '<div class="an-team ours"><small>本策略</small><b data-no-i18n>' + esc(entry.myName) + '</b><strong>' + (entry.myScore === null ? '—' : fmtFixed(entry.myScore, 1)) + '</strong><small>' + esc(ratingShortText(myRating)) + '</small></div>' +
+        '<div class="an-vs">VS</div>' +
+        '<div class="an-team opp"><small>对手</small><b data-no-i18n>' + esc(entry.oppName) + '</b><strong>' + (entry.oppScore === null ? '—' : fmtFixed(entry.oppScore, 1)) + '</strong><small>' + esc(ratingShortText(oppRating)) + '</small></div>' +
+      '</div>' +
+      '<div class="an-facts">' + esc(bits.join(' · ')) + '</div>' +
+      replayButtonHtml(entry, 0, '▶ 从头观看回放', 'primary') +
+    '</div>';
+  }
+
+  function carbonTimingTableHtml(entry) {
+    var m = entry.match, r = entry.resultEntry;
+    var focusSide = sameId(m.a, matchState.sid) ? 'a' : 'b';
+    var oppSide = focusSide === 'a' ? 'b' : 'a';
+    var at = (r && r.action_timing) || {};
+    var f = at[focusSide] || {}, o = at[oppSide] || {};
+    function avg(x) {
+      var calls = numOrNull(x.calls), total = numOrNull(x.total_seconds);
+      if (calls === null || total === null || calls <= 0) return null;
+      return total * 1000 / calls;
+    }
+    function totalMs(x) { var t = numOrNull(x.total_seconds); return t === null ? null : t * 1000; }
+    var fAvg = avg(f), oAvg = avg(o), fTotal = totalMs(f), oTotal = totalMs(o);
+    return '<div class="an-table">' +
+      '<div class="an-tr head"><span>行动耗时</span><span>本策略</span><span>对手</span></div>' +
+      '<div class="an-tr"><span>决策调用</span><span>' + matchInt(f.calls) + '</span><span>' + matchInt(o.calls) + '</span></div>' +
+      '<div class="an-tr"><span>总耗时</span><span>' + (fTotal === null ? '—' : esc(fmtDurationMs(fTotal))) + '</span><span>' + (oTotal === null ? '—' : esc(fmtDurationMs(oTotal))) + '</span></div>' +
+      '<div class="an-tr"><span>平均每次</span><span>' + (fAvg === null ? '—' : esc(fmtDurationMs(fAvg))) + '</span><span>' + (oAvg === null ? '—' : esc(fmtDurationMs(oAvg))) + '</span></div>' +
+    '</div>';
+  }
+
+  function carbonFallbackAnalysisHtml(entry, msg) {
+    return '<div class="an-stack">' +
+      carbonHeroHtml(entry) +
+      '<div class="an-fallback">详细过程数据暂不可用：' + esc(msg) + '。以上为对局结算信息，仍可观看回放。</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>结算摘要</h3><span>来自对局列表</span></div>' +
+        carbonTimingTableHtml(entry) +
+      '</div>' +
+    '</div>';
+  }
+
+  function carbonChartSvg(points, keyStep) {
+    if (!points || points.length < 2) return '';
+    var W = 320, H = 150, L = 34, R = 8, T = 10, B = 22;
+    var maxV = 0, maxStep = 0;
+    for (var i = 0; i < points.length; i++) {
+      if (points[i].ours > maxV) maxV = points[i].ours;
+      if (points[i].opp > maxV) maxV = points[i].opp;
+      if (points[i].step > maxStep) maxStep = points[i].step;
+    }
+    if (!(maxV > 0)) maxV = 1;
+    if (!(maxStep > 0)) maxStep = 1;
+    function px(s) { return L + (W - L - R) * (s / maxStep); }
+    function py(v) { return T + (H - T - B) * (1 - (v / maxV)); }
+    var ptsO = [], ptsP = [];
+    for (var j = 0; j < points.length; j++) {
+      ptsO.push(px(points[j].step).toFixed(1) + ',' + py(points[j].ours).toFixed(1));
+      ptsP.push(px(points[j].step).toFixed(1) + ',' + py(points[j].opp).toFixed(1));
+    }
+    var grid = '';
+    for (var g = 0; g <= 2; g++) {
+      var gv = maxV * g / 2;
+      var gy = py(gv).toFixed(1);
+      grid += '<line class="an-grid" x1="' + L + '" y1="' + gy + '" x2="' + (W - R) + '" y2="' + gy + '"/>' +
+        '<text class="an-axis" x="' + (L - 4) + '" y="' + (Number(gy) + 3).toFixed(1) + '" text-anchor="end">' + esc(compactNum(gv)) + '</text>';
+    }
+    grid += '<text class="an-axis" x="' + L + '" y="' + (H - 4) + '">0</text>' +
+      '<text class="an-axis" x="' + (W - R) + '" y="' + (H - 4) + '" text-anchor="end">' + esc(fmtInt(maxStep)) + '</text>';
+    var marker = '';
+    var mk = numOrNull(keyStep);
+    if (mk !== null && mk > 0 && mk <= maxStep) {
+      var mx = px(mk).toFixed(1);
+      marker = '<line class="an-marker" x1="' + mx + '" y1="' + T + '" x2="' + mx + '" y2="' + (H - B) + '"/>';
+    }
+    return '<svg class="an-chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="资金走势">' +
+      grid + marker +
+      '<polyline class="an-line opp" points="' + ptsP.join(' ') + '"/>' +
+      '<polyline class="an-line ours" points="' + ptsO.join(' ') + '"/>' +
+    '</svg>';
+  }
+
+  function carbonAnalysisHtml(entry, summary) {
+    var m = entry.match, r = entry.resultEntry;
+    var focusSide = sameId(m.a, matchState.sid) ? 'a' : 'b';
+    var oppSide = focusSide === 'a' ? 'b' : 'a';
+    var meta = (summary && summary.metadata) || {};
+    var order = (summary && meta.order) || r.order || ['a', 'b'];
+    if (!Array.isArray(order) || order.length < 2) order = ['a', 'b'];
+    var focusIdx = order.indexOf(focusSide);
+    if (focusIdx < 0) focusIdx = 0;
+    var oppIdx = order.indexOf(oppSide);
+    if (oppIdx < 0 || oppIdx === focusIdx) oppIdx = focusIdx === 0 ? 1 : 0;
+    var samples = (summary && Array.isArray(summary.samples)) ? summary.samples : [];
+    var events = (summary && Array.isArray(summary.events)) ? summary.events : [];
+    var sideNames = [order[0] === 'a' ? entry.myName : entry.oppName, order[1] === 'a' ? entry.myName : entry.oppName];
+    var sideOurs = [order[0] === focusSide, order[1] === focusSide];
+
+    function sideState(idx) {
+      var st = { cash: null, carried: null, collectors: 0, planters: 0, trees: 0, maxCollectors: 0, maxPlanters: 0, maxTrees: 0 };
+      for (var i = 0; i < samples.length; i++) {
+        var p = samples[i][1 + idx];
+        if (!Array.isArray(p)) continue;
+        st.cash = numOrNull(p[0]);
+        st.collectors = numOrNull(p[1]) || 0;
+        st.planters = numOrNull(p[2]) || 0;
+        st.trees = numOrNull(p[3]) || 0;
+        st.carried = numOrNull(p[4]);
+        if (st.collectors > st.maxCollectors) st.maxCollectors = st.collectors;
+        if (st.planters > st.maxPlanters) st.maxPlanters = st.planters;
+        if (st.trees > st.maxTrees) st.maxTrees = st.trees;
+      }
+      return st;
+    }
+    var stFocus = sideState(focusIdx);
+    var stOpp = sideState(oppIdx);
+
+    var counts = {
+      depositCount: [0, 0], depositTotal: [0, 0], deathCount: [0, 0], causeCount: [{}, {}],
+      recruitCollector: [0, 0], recruitPlanter: [0, 0], plant: [0, 0], seize: [0, 0]
+    };
+    var topDeposits = [], rawTimeline = [], seizeSeen = 0, plantSeen = [0, 0], deathSeen = 0;
+    function addCause(idx, cause) {
+      var label = deathCauseLabel(cause);
+      counts.causeCount[idx][label] = (counts.causeCount[idx][label] || 0) + 1;
+    }
+    for (var ei = 0; ei < events.length; ei++) {
+      var e = events[ei];
+      if (!Array.isArray(e) || e.length < 3) continue;
+      var step = numOrNull(e[0]) || 0;
+      var kind = e[1];
+      var side = numOrNull(e[2]);
+      if (side !== 0 && side !== 1) continue;
+      var nm = sideNames[side] || '选手';
+      if (kind === 'deposit') {
+        var amt = numOrNull(e[3]) || 0;
+        var credit = (e.length > 5 && (e[5] === 0 || e[5] === 1)) ? e[5] : side;
+        counts.depositCount[credit]++;
+        counts.depositTotal[credit] += amt;
+        topDeposits.push({ step: step, side: credit, amount: amt });
+      } else if (kind === 'death') {
+        counts.deathCount[side]++;
+        var cause = e[6] || 'unknown';
+        addCause(side, cause);
+        if (deathSeen < 10) {
+          deathSeen++;
+          rawTimeline.push({ step: step, side: side, html: '<b data-no-i18n>' + esc(nm) + '</b> 的' + esc(e[3] === 'collector' ? '采集员' : (e[3] === 'planter' ? '种植员' : String(e[3] || '单位'))) + esc(deathCauseLabel(cause)) + '阵亡' });
+        }
+      } else if (kind === 'recruit') {
+        if (e[3] === 'collector') counts.recruitCollector[side]++;
+        else if (e[3] === 'planter') counts.recruitPlanter[side]++;
+      } else if (kind === 'plant') {
+        counts.plant[side]++;
+        if (plantSeen[side] < 3) {
+          plantSeen[side]++;
+          rawTimeline.push({ step: step, side: side, html: '<b data-no-i18n>' + esc(nm) + '</b> 种下一棵碳树' });
+        }
+      } else if (kind === 'seize') {
+        counts.seize[side]++;
+        if (seizeSeen < 5) {
+          seizeSeen++;
+          rawTimeline.push({ step: step, side: side, html: '<b data-no-i18n>' + esc(nm) + '</b> 夺取一处地块' });
+        }
+      }
+    }
+    topDeposits.sort(function (a, b) { return b.amount - a.amount; });
+    for (var ti = 0; ti < topDeposits.length && ti < 3; ti++) {
+      var td = topDeposits[ti];
+      rawTimeline.push({ step: td.step, side: td.side, html: '<b data-no-i18n>' + esc(sideNames[td.side] || '选手') + '</b> 单次回收 <b>+' + esc(fmtFixed(td.amount, 1)) + '</b> 碳' });
+    }
+    rawTimeline.sort(function (a, b) { return a.step - b.step; });
+    var timeline = rawTimeline.slice(0, 16);
+
+    var swing = null, chartPoints = [];
+    var prevDiff = null, prevStep = null;
+    for (var si = 0; si < samples.length; si++) {
+      var smp = samples[si];
+      if (!Array.isArray(smp)) continue;
+      var ps = smp[1 + focusIdx], po = smp[1 + oppIdx];
+      if (!Array.isArray(ps) || !Array.isArray(po)) continue;
+      var stepNo = numOrNull(smp[0]) || 0;
+      var fCash = numOrNull(ps[0]), oCash = numOrNull(po[0]);
+      if (fCash === null || oCash === null) continue;
+      chartPoints.push({ step: stepNo, ours: fCash, opp: oCash });
+      var diff = fCash - oCash;
+      if (prevDiff !== null) {
+        var change = diff - prevDiff;
+        if (!swing || Math.abs(change) > Math.abs(swing.change)) {
+          swing = { fromStep: prevStep, step: stepNo, before: prevDiff, after: diff, change: change };
+        }
+      }
+      prevDiff = diff;
+      prevStep = stepNo;
+    }
+
+    function trow(label, a, b) {
+      return '<div class="an-tr"><span>' + esc(label) + '</span><span>' + a + '</span><span>' + b + '</span></div>';
+    }
+    function ntext(v, digits) { return v === null || v === undefined ? '—' : fmtFixed(v, digits); }
+    function causeText(idx) {
+      var obj = counts.causeCount[idx], parts = [];
+      for (var k in obj) if (Object.prototype.hasOwnProperty.call(obj, k)) parts.push(k + ' ' + obj[k] + ' 次');
+      return parts.length ? parts.join('、') : '—';
+    }
+
+    var chartHtml = carbonChartSvg(chartPoints, swing ? swing.step : null);
+    var swingHtml = '';
+    if (swing) {
+      swingHtml = '<div class="an-swing"><b>第 ' + fmtInt(swing.step) + ' 回合</b>' +
+        '<span>资金差（本策略 − 对手）从 ' + esc(fmtSigned(swing.before, 1)) + ' 变为 ' + esc(fmtSigned(swing.after, 1)) + '，单段变化 ' + esc(fmtSigned(swing.change, 1)) + '</span>' +
+        '<span>可从这里切进回放，观察双方采集与回收节奏。</span></div>' +
+        replayButtonHtml(entry, swing.step, '▶ 从第 ' + fmtInt(swing.step) + ' 回合看回放', 'ghost');
+    } else {
+      swingHtml = '<div class="an-note">采样点不足，暂时无法计算资金转折。</div>';
+    }
+    var timelineHtml = '';
+    if (timeline.length) {
+      timelineHtml = '<div class="an-events">';
+      for (var li = 0; li < timeline.length; li++) {
+        var item = timeline[li];
+        timelineHtml += '<div class="an-event">' +
+          '<span class="an-event-step">#' + fmtInt(item.step) + '</span>' +
+          '<span class="an-event-text">' + item.html + '</span>' +
+          (entry.replayAvailable ? '<button type="button" data-act="replay-current" data-step="' + Math.floor(item.step) + '">看该步</button>' : '') +
+        '</div>';
+      }
+      timelineHtml += '</div>';
+    } else {
+      timelineHtml = '<div class="an-note">本局没有可展示的关键事件。</div>';
+    }
+    var incomplete = (summary && (summary.complete === false || (summary.next_events_offset !== null && summary.next_events_offset !== undefined)));
+    var chartLegend = '<div class="an-legend"><span><i class="ours"></i>本策略</span><span><i class="opp"></i>对手</span></div>';
+    var economyTable = '<div class="an-table">' +
+      '<div class="an-tr head"><span>经济与单位</span><span>本策略</span><span>对手</span></div>' +
+      trow('累计入账', ntext(counts.depositTotal[focusIdx], 1), ntext(counts.depositTotal[oppIdx], 1)) +
+      trow('回收次数', fmtInt(counts.depositCount[focusIdx]), fmtInt(counts.depositCount[oppIdx])) +
+      trow('终局资金', ntext(stFocus.cash, 1), ntext(stOpp.cash, 1)) +
+      trow('终局在途碳', ntext(stFocus.carried, 1), ntext(stOpp.carried, 1)) +
+      trow('采集员峰值', fmtInt(stFocus.maxCollectors), fmtInt(stOpp.maxCollectors)) +
+      trow('种植员峰值', fmtInt(stFocus.maxPlanters), fmtInt(stOpp.maxPlanters)) +
+      trow('碳树峰值', fmtInt(stFocus.maxTrees), fmtInt(stOpp.maxTrees)) +
+      trow('阵亡单位', fmtInt(counts.deathCount[focusIdx]) + '<small class="an-sub">' + esc(causeText(focusIdx)) + '</small>', fmtInt(counts.deathCount[oppIdx]) + '<small class="an-sub">' + esc(causeText(oppIdx)) + '</small>') +
+      trow('招募采集员', fmtInt(counts.recruitCollector[focusIdx]), fmtInt(counts.recruitCollector[oppIdx])) +
+      trow('招募种植员', fmtInt(counts.recruitPlanter[focusIdx]), fmtInt(counts.recruitPlanter[oppIdx])) +
+      trow('种树', fmtInt(counts.plant[focusIdx]), fmtInt(counts.plant[oppIdx])) +
+    '</div>';
+
+    return '<div class="an-stack">' +
+      carbonHeroHtml(entry, true) +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>关键转折</h3><span>资金差 · 本策略 − 对手</span></div>' +
+        swingHtml +
+      '</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>资金走势</h3><span>每 10 回合采样</span></div>' +
+        (chartHtml || '<div class="an-note">采样点不足，暂时无法绘制走势。</div>') +
+        (chartHtml ? chartLegend : '') +
+      '</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>经济与单位</h3><span>' + esc(entry.myName) + ' vs ' + esc(entry.oppName) + '</span></div>' +
+        economyTable +
+        (incomplete ? '<div class="an-note">本局事件较多，时间线仅基于已加载的事件片段。</div>' : '') +
+      '</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>行动耗时</h3><span>来自对局结算</span></div>' +
+        carbonTimingTableHtml(entry) +
+      '</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>关键事件</h3><span>阵亡 · 种树 · 夺取 · 大额回收</span></div>' +
+        timelineHtml +
+      '</div>' +
+    '</div>';
+  }
+
+  function tankAnalysisHtml(entry) {
+    var m = entry.match, r = m.result || {};
+    var sid = matchState.sid;
+    var standings = Array.isArray(r.standings) ? r.standings.slice() : [];
+    standings.sort(function (a, b) {
+      var ra = numOrNull(a.rank), rb = numOrNull(b.rank);
+      return (ra === null ? 99 : ra) - (rb === null ? 99 : rb);
+    });
+    var nameById = {};
+    var parts = Array.isArray(m.participants) ? m.participants : [];
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] && parts[i].id !== undefined) nameById[String(parts[i].id)] = parts[i].name || '选手';
+    }
+    for (var j = 0; j < standings.length; j++) {
+      if (standings[j] && standings[j].id !== undefined && standings[j].name) nameById[String(standings[j].id)] = standings[j].name;
+    }
+    var focus = entry.standing || null;
+    var winner = null;
+    for (var w = 0; w < standings.length; w++) {
+      if (sameId(standings[w].id, r.winnerId) || numOrNull(standings[w].rank) === 1) { winner = standings[w]; break; }
+    }
+    if (!winner && standings.length) winner = standings[0];
+    var focusRank = focus ? numOrNull(focus.rank) : null;
+    var outcomeCls = entry.outcome === 'win' ? 'win' : 'loss';
+    var factBits = [];
+    factBits.push((Number(m.track) || Number(m.size) || (standings.length || 2)) + ' 人混战');
+    if (entry.duration !== null) factBits.push('用时 ' + matchDurationSecText(entry.duration));
+    if (winner) factBits.push('胜方：' + (winner.name || nameById[String(winner.id)] || '选手'));
+    if (r.finishReason) factBits.push('结束：' + tankFinishLabel(r.finishReason));
+    if (m.style) factBits.push('风格：' + m.style);
+    if (m.seed) factBits.push('种子：' + String(m.seed).slice(0, 12));
+    factBits.push(fmtTimeShort(entry.dateTs));
+    var rating = entry.myRating;
+    var hero =
+      '<div class="an-hero">' +
+        '<div class="an-hero-top"><span class="tag">坦克混战</span><span class="an-outcome ' + outcomeCls + '">' + (entry.outcome === 'win' ? '夺冠' : '未夺冠') + '</span></div>' +
+        '<div class="an-focus-title">' +
+          '<span class="big-rank">#' + (focusRank === null ? '—' : focusRank) + '</span>' +
+          '<div class="an-focus-main"><b data-no-i18n>' + esc(entry.myName) + '</b><small>' + esc(focus ? tankTypeName(focus.tankType) : '车型未知') + ' · 共 ' + esc(String(entry.total)) + ' 人 · ' + esc(ratingShortText(rating)) + '</small></div>' +
+        '</div>' +
+        '<div class="an-facts">' + esc(factBits.join(' · ')) + '</div>' +
+        replayButtonHtml(entry, 0, '▶ 从头观看回放', 'primary') +
+      '</div>';
+
+    var rowsHtml = '';
+    for (var k = 0; k < standings.length; k++) {
+      var st = standings[k];
+      var isOurs = sameId(st.id, sid);
+      var rank = numOrNull(st.rank);
+      var name = st.name || nameById[String(st.id)] || '选手';
+      var tank = tankTypeName(st.tankType);
+      var alive = st.alive !== false && (numOrNull(st.hp) === null || numOrNull(st.hp) > 0);
+      var stateText;
+      if (alive) stateText = '存活';
+      else if (st.cause === 'bullet') stateText = '被击毁' + (st.killerId ? '（' + (nameById[String(st.killerId)] || '对手') + '）' : '');
+      else if (st.cause) stateText = '淘汰（' + tankCauseLabel(st.cause) + '）';
+      else stateText = '被淘汰';
+      var pieces = [tank];
+      if (st.kills !== undefined && st.kills !== null) pieces.push('击破 ' + matchInt(st.kills));
+      if (st.hp !== undefined && st.hp !== null) pieces.push('血量 ' + matchInt(st.hp) + (st.maxHp !== null && st.maxHp !== undefined ? '/' + matchInt(st.maxHp) : ''));
+      if (st.survivalTime !== null && st.survivalTime !== undefined) pieces.push('生存 ' + fmtPlainFixed(st.survivalTime, 1) + ' 秒');
+      pieces.push(stateText);
+      if (st.ratingBefore !== null && st.ratingBefore !== undefined && st.ratingAfter !== null && st.ratingAfter !== undefined) {
+        var before = Number(st.ratingBefore), after = Number(st.ratingAfter);
+        var delta = st.ratingDelta !== null && st.ratingDelta !== undefined ? Number(st.ratingDelta) : after - before;
+        pieces.push('评分 ' + fmtPlainFixed(before, 1) + ' → ' + fmtPlainFixed(after, 1) + ' (' + fmtPlainSigned(delta, 1) + ')');
+      }
+      if (st.remainingAmmo !== null && st.remainingAmmo !== undefined && !alive) pieces.push('余弹 ' + matchInt(st.remainingAmmo));
+      rowsHtml += '<div class="an-standing' + (isOurs ? ' ours' : '') + (rank === 1 ? ' first' : '') + '">' +
+        '<div class="an-standing-head">' +
+          '<span class="an-rank">#' + (rank === null ? '—' : rank) + '</span>' +
+          '<b data-no-i18n>' + esc(name) + '</b>' +
+          (isOurs ? '<span class="tag lime">本策略</span>' : '') +
+        '</div>' +
+        '<div class="an-standing-line">' + esc(pieces.join(' · ')) + '</div>' +
+      '</div>';
+    }
+    if (!rowsHtml) rowsHtml = '<div class="an-note">本局没有选手排名数据。</div>';
+
+    return '<div class="an-stack">' +
+      hero +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>选手名次</h3><span>' + esc(String(standings.length || entry.total)) + ' 人 · 按名次排序</span></div>' +
+        rowsHtml +
+      '</div>' +
+    '</div>';
+  }
+
+  function mrAnalysisHtml(entry) {
+    var m = entry.match, r = m.result || {};
+    var sid = matchState.sid;
+    var focusIsA = sameId(m.a, sid);
+    var winner = r.winner;
+    var outcome = (winner === 0 || winner === 1) ? (((winner === 0 && focusIsA) || (winner === 1 && !focusIsA)) ? 'win' : 'loss') : 'draw';
+    var outcomeText = outcome === 'win' ? '本策略获胜' : (outcome === 'loss' ? '本策略落败' : '平局');
+    var seatText = focusIsA ? '蓝方（a）' : '红方（b）';
+    var winnerName = (winner === 0) ? (m.blue || 'a') : ((winner === 1) ? (m.red || 'b') : '双方');
+    var factBits = [];
+    factBits.push(m.map || '地图未知');
+    factBits.push(matchInt(r.cycles !== undefined && r.cycles !== null ? r.cycles : m.cycles) + ' 回合');
+    factBits.push('用时 ' + matchDurationSecText(entry.duration));
+    factBits.push('结束：' + mrEndReasonLabel(r.endReason));
+    if (winner === 0 || winner === 1) factBits.push('胜方：' + winnerName);
+    factBits.push(fmtTimeShort(entry.dateTs));
+    var hero =
+      '<div class="an-hero">' +
+        '<div class="an-hero-top"><span class="tag">microRTS</span><span class="an-outcome ' + outcome + '">' + esc(outcomeText) + '</span></div>' +
+        '<div class="an-focus-title">' +
+          '<span class="big-rank">' + (outcome === 'win' ? '胜' : (outcome === 'loss' ? '负' : '平')) + '</span>' +
+          '<div class="an-focus-main"><b data-no-i18n>' + esc(entry.myName) + '</b><small>' + esc(seatText) + ' · 对手 <span data-no-i18n>' + esc(entry.oppName) + '</span> · ' + esc(ratingShortText(entry.myRating)) + '</small></div>' +
+        '</div>' +
+        '<div class="an-facts">' + esc(factBits.join(' · ')) + '</div>' +
+        replayButtonHtml(entry, 0, '▶ 从头观看回放', 'primary') +
+      '</div>';
+
+    var timing = Array.isArray(r.timing) ? r.timing : [];
+    var focusIdx = focusIsA ? 0 : 1;
+    var oppIdx = focusIsA ? 1 : 0;
+    var ft = timing[focusIdx] || {};
+    var ot = timing[oppIdx] || {};
+    function msText(v) {
+      var n = numOrNull(v);
+      return n === null ? '—' : fmtDurationMs(n);
+    }
+    function memText(v) {
+      var n = numOrNull(v);
+      return n === null ? '—' : fmtPlainFixed(n, 1) + ' MiB';
+    }
+    function row(label, a, b) {
+      return '<div class="an-tr"><span>' + esc(label) + '</span><span>' + a + '</span><span>' + b + '</span></div>';
+    }
+    var ratingRows = row('评分变化', esc(ratingShortText(entry.myRating)), esc(ratingShortText(oppRatingForMr(m, sid))));
+    var timingTable = '<div class="an-table">' +
+      '<div class="an-tr head"><span>决策表现</span><span>本策略</span><span>对手</span></div>' +
+      row('平均决策耗时（CPU）', esc(msText(ft.cpuAverageMs !== undefined ? ft.cpuAverageMs : ft.averageMs)), esc(msText(ot.cpuAverageMs !== undefined ? ot.cpuAverageMs : ot.averageMs))) +
+      row('峰值决策耗时（CPU）', esc(msText(ft.cpuMaxMs !== undefined ? ft.cpuMaxMs : ft.maxMs)), esc(msText(ot.cpuMaxMs !== undefined ? ot.cpuMaxMs : ot.maxMs))) +
+      row('平均墙钟耗时', esc(msText(ft.wallAverageMs)), esc(msText(ot.wallAverageMs))) +
+      row('峰值墙钟耗时', esc(msText(ft.wallMaxMs)), esc(msText(ot.wallMaxMs))) +
+      row('决策调用次数', matchInt(ft.calls), matchInt(ot.calls)) +
+      row('峰值内存', esc(memText(ft.peakMemMib)), esc(memText(ot.peakMemMib))) +
+      row('失败/超限', esc(ft.failure ? String(ft.failure) : '无'), esc(ot.failure ? String(ot.failure) : '无')) +
+    '</div>';
+
+    var infoTable = '<div class="an-table">' +
+      '<div class="an-tr head"><span>项目</span><span>本策略</span><span>对手</span></div>' +
+      ratingRows +
+      row('阵营', focusIsA ? '蓝方（a）' : '红方（b）', focusIsA ? '红方（b）' : '蓝方（a）') +
+    '</div>';
+
+    var notes = [];
+    if (m.rating_excluded) notes.push('本局评分未计入：' + (m.rating_exclusion_reason || '平台标记为不计分'));
+    if (r.timeBasis) notes.push('耗时口径：' + (r.timeBasis === 'container_cpu' ? '容器 CPU 时间' : String(r.timeBasis)));
+    if (r.limits && r.limits.time_budget_ms) notes.push('单步时限 ' + fmtDurationMs(Number(r.limits.time_budget_ms)) + ' · 墙钟时限 ' + fmtDurationMs(Number(r.limits.wall_budget_ms || 0)));
+    var errs = Array.isArray(r.errors) ? r.errors : [];
+    var hasErr = false;
+    for (var e = 0; e < errs.length; e++) if (errs[e]) hasErr = true;
+    if (hasErr) notes.push('对局过程中存在运行错误，可查看回放了解细节。');
+
+    return '<div class="an-stack">' +
+      hero +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>对局信息</h3><span>来自对局结算</span></div>' +
+        infoTable +
+      '</div>' +
+      '<div class="an-card">' +
+        '<div class="an-card-head"><h3>决策效率</h3><span>双方 AI 调用耗时</span></div>' +
+        timingTable +
+        (notes.length ? '<div class="an-note">' + esc(notes.join('；')) + '</div>' : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function oppRatingForMr(m, sid) {
+    var focusIsA = sameId(m.a, sid);
+    var before = numOrNull(focusIsA ? m.rating_b_before : m.rating_a_before);
+    var after = numOrNull(focusIsA ? m.rating_b_after : m.rating_a_after);
+    if (before === null || after === null) return null;
+    return { before: before, after: after, delta: after - before };
   }
 
   function detailManageHtml(game, s) {
@@ -5325,6 +6346,32 @@
       var submitMode = submitEl.getAttribute('data-submit-mode');
       if (submitMode) { setSubmitMode(submitMode); return; }
     }
+    var outcomeEl = t.closest ? t.closest('[data-match-outcome]') : null;
+    if (outcomeEl && matchState) {
+      var nextOutcome = outcomeEl.getAttribute('data-match-outcome') || 'all';
+      if (nextOutcome !== matchState.outcome) {
+        matchState.outcome = nextOutcome;
+        reloadMatchesForFilter();
+      }
+      return;
+    }
+    var trackEl = t.closest ? t.closest('[data-match-track]') : null;
+    if (trackEl && matchState) {
+      var nextTrack = trackEl.getAttribute('data-match-track') || '2';
+      if (nextTrack !== matchState.track) {
+        matchState.track = nextTrack;
+        reloadMatchesForFilter();
+      }
+      return;
+    }
+    if (t.closest && t.closest('[data-match-more]') && matchState) {
+      loadMatches(false);
+      return;
+    }
+    if (t.closest && t.closest('[data-match-retry]') && matchState) {
+      reloadMatchesForFilter();
+      return;
+    }
     var setEl = t.closest ? t.closest('[data-setting]') : null;
     if (setEl) { handleSettingClick(setEl); return; }
     var fnEl = t.closest ? t.closest('[data-fn-act]') : null;
@@ -5335,6 +6382,40 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (act === 'close') { closeSheet(); return; }
+    if (act === 'matches') {
+      openMatchesSheet(el.getAttribute('data-game'), el.getAttribute('data-id'));
+      return;
+    }
+    if (act === 'matches-back') {
+      var backMs = matchState;
+      matchState = null;
+      matchSeq++;
+      analysisSeq++;
+      if (backMs && findStrategy(backMs.game, backMs.sid)) openDetail(backMs.game, backMs.sid);
+      else closeSheet();
+      return;
+    }
+    if (act === 'match-analyze') {
+      openMatchAnalysis(Number(el.getAttribute('data-index')));
+      return;
+    }
+    if (act === 'match-back-list') {
+      backToMatchList();
+      return;
+    }
+    if (act === 'replay') {
+      if (matchState) {
+        var replayEntry = matchState.entries[Number(el.getAttribute('data-index'))];
+        if (replayEntry) openReplayForEntry(replayEntry, 0);
+      }
+      return;
+    }
+    if (act === 'replay-current') {
+      if (matchState && matchState.current) {
+        openReplayForEntry(matchState.current, numOrNull(el.getAttribute('data-step')) || 0);
+      }
+      return;
+    }
     if (act === 'career') {
       openCareerSheet(el.getAttribute('data-game'), el.getAttribute('data-id'), {
         fromDetail: openDetailRef ? { game: openDetailRef.game, id: openDetailRef.id } : null
@@ -5402,7 +6483,11 @@
       return true;
     }
     var sh = $('sheet');
-    if (sh && !sh.hidden) { closeSheet(); return true; }
+    if (sh && !sh.hidden) {
+      if (matchState && matchState.view === 'analysis') { backToMatchList(); return true; }
+      closeSheet();
+      return true;
+    }
     return false;
   };
 

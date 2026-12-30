@@ -1,5 +1,6 @@
 package com.carbonleague.board;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -12,9 +13,12 @@ import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Insets;
 import android.content.res.Configuration;
 import android.net.Uri;
+import android.net.http.SslCertificate;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,24 +28,32 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
@@ -56,6 +68,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -66,6 +79,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -118,6 +132,16 @@ public class MainActivity extends Activity {
     private AntibotTicket cachedAntibotTicket;
     private volatile List<X509Certificate> officialCas;
     private SSLSocketFactory officialSocketFactory;
+    private FrameLayout replayOverlay;
+    private WebView replayWebView;
+    private TextView replayTitleView;
+    private TextView replayLoadingView;
+    private boolean replayHadError = false;
+    private int replayRequestSeq = 0;
+    private String lastReplayGame = "";
+    private String lastReplayMatchId = "";
+    private int lastReplayGameNo = 1;
+    private int lastReplayStep = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -396,6 +420,10 @@ public class MainActivity extends Activity {
      * API 33+ 通过 OnBackInvokedCallback 接管返回，旧系统继续走 onBackPressed()。
      */
     private void handleBackPressed() {
+        if (replayOverlay != null && replayOverlay.getVisibility() == View.VISIBLE) {
+            closeReplayOverlay();
+            return;
+        }
         if (webView == null) {
             finish();
             return;
@@ -443,6 +471,20 @@ public class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
+        if (replayWebView != null) {
+            replayWebView.stopLoading();
+            replayWebView.setWebChromeClient(null);
+            replayWebView.setWebViewClient(null);
+            if (replayOverlay != null) replayOverlay.removeView(replayWebView);
+            replayWebView.destroy();
+            replayWebView = null;
+        }
+        if (replayOverlay != null) {
+            if (rootView != null) rootView.removeView(replayOverlay);
+            replayOverlay = null;
+        }
+        replayTitleView = null;
+        replayLoadingView = null;
         super.onDestroy();
     }
 
@@ -738,6 +780,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Log.w(TAG, "openUrl failed", e);
             }
+        }
+
+        @JavascriptInterface
+        public void openReplay(final String game, final String matchId, final double gameNo, final double step) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        openReplayOverlay(game, matchId, (int) gameNo, (int) step);
+                    } catch (Exception e) {
+                        Log.w(TAG, "openReplay failed", e);
+                    }
+                }
+            });
         }
     }
 
@@ -1659,6 +1715,389 @@ public class MainActivity extends Activity {
             }
         }
         return "data:" + mime + ";base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+    }
+
+    /* ---------------- 原生回放浮层 ---------------- */
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static boolean isSafeMatchId(String id) {
+        return id != null && id.matches("^[0-9a-fA-F]{8,96}$");
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void buildReplayOverlay() {
+        int bgColor = Color.parseColor("#0b0d11");
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(bgColor);
+        overlay.setClickable(true);
+        replayOverlay = overlay;
+
+        WebView wv = new WebView(this);
+        wv.setBackgroundColor(bgColor);
+        wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setTextZoom(100);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setUserAgentString(s.getUserAgentString() + " CarbonBoard/" + BuildConfig.VERSION_NAME);
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (cm != null) Log.d(TAG, "[replay] " + cm.message() + " @" + cm.lineNumber());
+                return true;
+            }
+        });
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleReplayUri(request != null ? request.getUrl() : null);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleReplayUri(url != null ? Uri.parse(url) : null);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                showReplayLoading("正在加载回放…");
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hideReplayLoading();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request != null && request.isForMainFrame()) {
+                    showReplayError("回放加载失败，请检查网络后重试");
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (request != null && request.isForMainFrame() && errorResponse != null && errorResponse.getStatusCode() >= 400) {
+                    showReplayError("回放暂时无法加载（HTTP " + errorResponse.getStatusCode() + "）");
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (isOfficialSslError(error)) {
+                    handler.proceed();
+                } else {
+                    handler.cancel();
+                    showReplayError("回放页面证书校验失败");
+                }
+            }
+        });
+        replayWebView = wv;
+        overlay.addView(wv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextColor(Color.WHITE);
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("关闭回放");
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(Color.parseColor("#CC11151B"));
+        closeBg.setStroke(dp(1), Color.parseColor("#55FFFFFF"));
+        close.setBackground(closeBg);
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP | Gravity.END);
+        closeLp.setMargins(0, dp(10), dp(12), 0);
+        close.setElevation(dp(8));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { closeReplayOverlay(); }
+        });
+        overlay.addView(close, closeLp);
+
+        TextView title = new TextView(this);
+        title.setText("对局回放");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setSingleLine(true);
+        GradientDrawable titleBg = new GradientDrawable();
+        titleBg.setCornerRadius(dp(14));
+        titleBg.setColor(Color.parseColor("#CC11151B"));
+        title.setBackground(titleBg);
+        title.setPadding(dp(10), dp(6), dp(10), dp(6));
+        FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        titleLp.setMargins(dp(12), dp(12), 0, 0);
+        title.setElevation(dp(8));
+        overlay.addView(title, titleLp);
+        replayTitleView = title;
+
+        TextView loading = new TextView(this);
+        loading.setText("正在加载回放…");
+        loading.setTextColor(Color.parseColor("#D7DCE5"));
+        loading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        loading.setGravity(Gravity.CENTER);
+        loading.setPadding(dp(18), dp(16), dp(18), dp(16));
+        GradientDrawable loadingBg = new GradientDrawable();
+        loadingBg.setCornerRadius(dp(12));
+        loadingBg.setColor(Color.parseColor("#E611151B"));
+        loading.setBackground(loadingBg);
+        loading.setElevation(dp(10));
+        FrameLayout.LayoutParams loadingLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        loading.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (replayHadError) retryLastReplay();
+            }
+        });
+        overlay.addView(loading, loadingLp);
+        replayLoadingView = loading;
+        overlay.setVisibility(View.GONE);
+    }
+
+    private void openReplayOverlay(String game, String matchId, int gameNo, int step) {
+        if (game == null || matchId == null) return;
+        String g = game.trim().toLowerCase(Locale.ROOT);
+        if (!"carbon".equals(g) && !"tanks".equals(g) && !"mr".equals(g)) return;
+        String id = matchId.trim();
+        if (!isSafeMatchId(id)) return;
+        final int safeNo = Math.max(1, Math.min(gameNo, 99));
+        final int safeStep = Math.max(0, Math.min(step, 10000000));
+        lastReplayGame = g;
+        lastReplayMatchId = id;
+        lastReplayGameNo = safeNo;
+        lastReplayStep = safeStep;
+
+        if (replayOverlay == null) buildReplayOverlay();
+        if (replayOverlay == null || replayWebView == null) return;
+        replayRequestSeq++;
+        final int seq = replayRequestSeq;
+        if (replayTitleView != null) {
+            replayTitleView.setText("carbon".equals(g) ? "捕碳回放" : ("tanks".equals(g) ? "坦克混战回放" : "microRTS 回放"));
+        }
+        showReplayLoading("正在加载回放…");
+        if (replayOverlay.getParent() == null && rootView != null) {
+            rootView.addView(replayOverlay, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        replayOverlay.setVisibility(View.VISIBLE);
+        replayOverlay.bringToFront();
+        replayWebView.stopLoading();
+
+        if ("carbon".equals(g)) {
+            final String path = "/replay/" + id + "/" + safeNo
+                    + "?classic=1&layout=studio-20261208" + (safeStep > 0 ? "&step=" + safeStep : "");
+            io.execute(new Runnable() {
+                @Override
+                public void run() {
+                    String html = null;
+                    String err = null;
+                    try {
+                        html = fetchOfficialReplayHtml(path);
+                    } catch (Exception e) {
+                        err = describeError(e);
+                        Log.w(TAG, "replay fetch failed", e);
+                    }
+                    final String htmlFinal = html;
+                    final String errFinal = err;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != replayRequestSeq || replayWebView == null || replayOverlay == null
+                                    || replayOverlay.getVisibility() != View.VISIBLE) return;
+                            if (htmlFinal == null || htmlFinal.length() == 0) {
+                                String detail = errFinal != null && errFinal.length() > 0 ? "：" + limit(errFinal, 120) : "，请稍后重试";
+                                showReplayError("回放加载失败" + detail);
+                                return;
+                            }
+                            try {
+                                String replayUrl = BASE + path;
+                                replayWebView.loadDataWithBaseURL(replayUrl, htmlFinal, "text/html", "utf-8", replayUrl);
+                            } catch (Exception e) {
+                                Log.w(TAG, "replay loadData failed", e);
+                                showReplayError("回放页面加载失败");
+                            }
+                        }
+                    });
+                }
+            });
+        } else {
+            String url;
+            try {
+                String cookie = prefs.getString("cookie", "");
+                if (cookie != null && cookie.length() > 0) CookieManager.getInstance().setCookie(BASE, cookie);
+            } catch (Exception e) {
+                Log.w(TAG, "replay cookie sync failed", e);
+            }
+            if ("tanks".equals(g)) {
+                url = BASE + "/tanks/?watch=" + Uri.encode(id) + (safeStep > 0 ? "&step=" + safeStep : "");
+            } else {
+                url = BASE + "/microrts/replay/" + Uri.encode(id) + (safeStep > 0 ? "?step=" + safeStep : "");
+            }
+            try {
+                replayWebView.loadUrl(url);
+            } catch (Exception e) {
+                Log.w(TAG, "replay loadUrl failed", e);
+                showReplayError("回放页面加载失败");
+            }
+        }
+    }
+
+    private void retryLastReplay() {
+        if (lastReplayMatchId == null || lastReplayMatchId.length() == 0) return;
+        openReplayOverlay(lastReplayGame, lastReplayMatchId, lastReplayGameNo, lastReplayStep);
+    }
+
+    private void closeReplayOverlay() {
+        replayRequestSeq++;
+        replayHadError = false;
+        if (replayOverlay != null) replayOverlay.setVisibility(View.GONE);
+        if (replayWebView != null) {
+            replayWebView.stopLoading();
+            replayWebView.loadUrl("about:blank");
+        }
+    }
+
+    private void showReplayLoading(String message) {
+        replayHadError = false;
+        if (replayLoadingView != null) {
+            replayLoadingView.setText(message == null ? "正在加载回放…" : message);
+            replayLoadingView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void showReplayError(String message) {
+        replayHadError = true;
+        if (replayLoadingView != null) {
+            replayLoadingView.setText((message == null ? "回放加载失败" : message) + "\n点击重试");
+            replayLoadingView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideReplayLoading() {
+        if (!replayHadError && replayLoadingView != null) replayLoadingView.setVisibility(View.GONE);
+    }
+
+    private boolean handleReplayUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                && "117.72.210.134".equals(host)) {
+            return false;
+        }
+        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, uri);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                Log.w(TAG, "replay external link failed", e);
+            }
+        }
+        return true;
+    }
+
+    private boolean isOfficialSslError(SslError error) {
+        if (error == null) return false;
+        String url = error.getUrl();
+        if (url == null || !(url.equals(BASE) || url.startsWith(BASE + "/"))) return false;
+        SslCertificate cert = error.getCertificate();
+        X509Certificate leaf = sslCertToX509(cert);
+        if (leaf == null) return false;
+        try {
+            if (!OfficialTls.verifyHostname(leaf)) return false;
+            OfficialTls.verifyChain(new X509Certificate[]{leaf}, getOfficialCas());
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "replay ssl rejected: " + describeError(e));
+            return false;
+        }
+    }
+
+    private static X509Certificate sslCertToX509(SslCertificate cert) {
+        if (cert == null) return null;
+        try {
+            Bundle state = SslCertificate.saveState(cert);
+            byte[] bytes = state == null ? null : state.getByteArray("x509-certificate");
+            if (bytes == null) return null;
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            Certificate parsed = cf.generateCertificate(new ByteArrayInputStream(bytes));
+            return parsed instanceof X509Certificate ? (X509Certificate) parsed : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String fetchOfficialReplayHtml(String path) throws Exception {
+        URL url = new URL(BASE + path);
+        try {
+            return httpGetOfficialRaw(url, true);
+        } catch (Exception pinnedError) {
+            if (!isTlsFailure(pinnedError)) throw pinnedError;
+            try {
+                return httpGetOfficialRaw(url, false);
+            } catch (Exception platformError) {
+                throw new Exception("pinned[" + describeError(pinnedError) + "] platform[" + describeError(platformError) + "]");
+            }
+        }
+    }
+
+    private String httpGetOfficialRaw(URL url, boolean pinned) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+        applyTrust(conn, pinned);
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(25000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*");
+        conn.setRequestProperty("Accept-Encoding", "identity");
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        try {
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) throw new Exception("HTTP " + status);
+            InputStream in = conn.getInputStream();
+            return readHtmlMaybeGzip(in);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** 官网回放页可能忽略 Accept-Encoding: identity 仍返回 gzip，按魔数自动解压为 UTF-8 HTML。 */
+    private static String readHtmlMaybeGzip(InputStream in) throws Exception {
+        if (in == null) return "";
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            byte[] raw = bos.toByteArray();
+            if (raw.length >= 2 && (raw[0] & 0xFF) == 0x1f && (raw[1] & 0xFF) == 0x8b) {
+                GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(raw));
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    while ((n = gz.read(buf)) > 0) out.write(buf, 0, n);
+                    return new String(out.toByteArray(), StandardCharsets.UTF_8);
+                } finally {
+                    try { gz.close(); } catch (Exception ignored) { }
+                }
+            }
+            return new String(raw, StandardCharsets.UTF_8);
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+        }
     }
 
     private String httpCall(String method, String path, String body, String csrf) throws Exception {
