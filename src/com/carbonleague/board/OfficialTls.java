@@ -132,7 +132,24 @@ final class OfficialTls {
                 }
             }
             if (issuer == null) {
-                throw new CertificateException("certificate chain does not lead to pinned CA");
+                X509Certificate leaf = chain[0];
+                boolean sameDn = leaf.getIssuerX500Principal().equals(pinnedCa.getSubjectX500Principal());
+                boolean sigOk = false;
+                if (sameDn) {
+                    try {
+                        leaf.verify(pinnedCa.getPublicKey());
+                        sigOk = true;
+                    } catch (Exception ignored) {
+                        // same DN but different CA key: ALB 节点换了 CA，或中间存在代理证书。
+                    }
+                }
+                throw new CertificateException("chain fail: leaf=" + cnOf(leaf)
+                        + " issuer=" + cnOf(leaf.getIssuerX500Principal())
+                        + " pinned=" + cnOf(pinnedCa)
+                        + " sameDn=" + sameDn
+                        + " sigOk=" + sigOk
+                        + " len=" + chain.length
+                        + " sans=" + sanSummary(leaf));
             }
             if (issuer.equals(pinnedCa)) return;
             current = issuer;
@@ -194,6 +211,28 @@ final class OfficialTls {
             if (OFFICIAL_HOST.equals(cn) || OFFICIAL_FALLBACK_HOST.equals(cn)) return true;
         }
         return false;
+    }
+
+    private static String cnOf(X509Certificate cert) {
+        return cnOf(cert.getSubjectX500Principal());
+    }
+
+    private static String cnOf(X500Principal principal) {
+        String dn = principal.getName(X500Principal.RFC2253);
+        Matcher matcher = CN_PATTERN.matcher(dn);
+        if (matcher.find()) return matcher.group(1).trim();
+        return dn.length() > 48 ? dn.substring(0, 48) : dn;
+    }
+
+    private static String sanSummary(X509Certificate leaf) {
+        try {
+            Collection<List<?>> sans = leaf.getSubjectAlternativeNames();
+            if (sans == null) return "none";
+            String text = sans.toString().replace(" ", "");
+            return text.length() > 80 ? text.substring(0, 80) + "…" : text;
+        } catch (Exception e) {
+            return "err:" + e.getClass().getSimpleName();
+        }
     }
 
     private static final class PinnedTrustManager implements X509TrustManager {

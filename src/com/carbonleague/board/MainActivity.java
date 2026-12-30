@@ -50,6 +50,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -460,7 +461,7 @@ public class MainActivity extends Activity {
                         String detail = describeError(e);
                         String tlsError = OfficialTls.takeLastError();
                         if (tlsError != null && tlsError.length() > 0) detail += " | " + tlsError;
-                        wrapper = errorWrapper("网络连接失败(v" + BuildConfig.VERSION_NAME + ")：" + limit(detail, 190));
+                        wrapper = errorWrapper("网络连接失败(v" + BuildConfig.VERSION_NAME + ")：" + limit(detail, 360));
                         Log.w(TAG, "http error: " + e, e);
                     }
                     results.put(id, wrapper);
@@ -1438,7 +1439,7 @@ public class MainActivity extends Activity {
 
     private AntibotTicket fetchAntibotTicket(String csrf) throws Exception {
         URL url = new URL(BASE + "/api/antibot/challenge");
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         applyTrust(conn);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
@@ -1495,7 +1496,7 @@ public class MainActivity extends Activity {
         byte[] payload = StrategyUpload.buildMultipart(boundary, name, description, isPublic,
                 ticket.token, ticket.solution, filename, fileBytes);
         URL url = new URL(BASE + "/api/submit");
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         applyTrust(conn);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(90000);
@@ -1617,7 +1618,7 @@ public class MainActivity extends Activity {
     private String fetchImage(String path) throws Exception {
         if (path == null || !AVATAR_PATH.matcher(path).matches()) return "";
         URL url = new URL(BASE + path);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         applyTrust(conn);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
@@ -1674,15 +1675,14 @@ public class MainActivity extends Activity {
                 return httpCallOnce(url, method, body, csrf, false);
             } catch (Exception platformError) {
                 Exception combined = new Exception(
-                        "pinned[" + describeError(pinnedError) + "] platform[" + describeError(platformError) + "]",
-                        platformError);
+                        "pinned[" + describeError(pinnedError) + "] platform[" + describeError(platformError) + "]");
                 throw combined;
             }
         }
     }
 
     private String httpCallOnce(URL url, String method, String body, String csrf, boolean pinned) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         applyTrust(conn, pinned);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
@@ -1737,13 +1737,18 @@ public class MainActivity extends Activity {
 
     private static String describeError(Throwable error) {
         StringBuilder sb = new StringBuilder();
+        String lastMsg = "";
         int depth = 0;
         for (Throwable t = error; t != null && depth < 4; t = t.getCause(), depth++) {
-            if (depth > 0) sb.append(" <- ");
-            sb.append(t.getClass().getSimpleName());
+            String cls = t.getClass().getSimpleName();
             String msg = t.getMessage();
-            if (msg != null && msg.length() > 0) {
-                sb.append(": ").append(msg.replace('\n', ' ').replace('\r', ' '));
+            msg = msg == null ? "" : msg.replace('\n', ' ').replace('\r', ' ');
+            if (msg.length() > 0 && msg.equals(lastMsg)) continue;
+            if (sb.length() > 0) sb.append(" <- ");
+            sb.append(cls);
+            if (msg.length() > 0) {
+                sb.append(": ").append(msg);
+                lastMsg = msg;
             }
         }
         return sb.toString();
