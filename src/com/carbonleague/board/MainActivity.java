@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
     private long selectedFileSeq;
     private final Object antibotLock = new Object();
     private AntibotTicket cachedAntibotTicket;
+    private volatile X509Certificate officialCa;
     private SSLSocketFactory officialSocketFactory;
 
     @Override
@@ -456,7 +457,10 @@ public class MainActivity extends Activity {
                     try {
                         wrapper = httpCall(method, path, body, csrf);
                     } catch (Exception e) {
-                        wrapper = errorWrapper("网络连接失败，请检查网络后重试");
+                        String detail = describeError(e);
+                        String tlsError = OfficialTls.takeLastError();
+                        if (tlsError != null && tlsError.length() > 0) detail += " | " + tlsError;
+                        wrapper = errorWrapper("网络连接失败(v" + BuildConfig.VERSION_NAME + ")：" + limit(detail, 190));
                         Log.w(TAG, "http error: " + e, e);
                     }
                     results.put(id, wrapper);
@@ -1385,9 +1389,14 @@ public class MainActivity extends Activity {
      * 签发的证书握手失败。GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
      */
     private void applyTrust(HttpURLConnection conn) throws Exception {
+        applyTrust(conn, true);
+    }
+
+    private void applyTrust(HttpURLConnection conn, boolean pinned) throws Exception {
         if (conn instanceof HttpsURLConnection) {
             HttpsURLConnection h = (HttpsURLConnection) conn;
-            h.setSSLSocketFactory(getOfficialSocketFactory());
+            if (pinned) h.setSSLSocketFactory(getOfficialSocketFactory());
+            // 两种链路都使用同一套校验：证书链必须落到内置官网 CA，且 SAN 仅允许官网固定名称。
             h.setHostnameVerifier(new OfficialHostnameVerifier());
         }
     }
@@ -1534,18 +1543,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    private X509Certificate getOfficialCa() throws Exception {
+        if (officialCa == null) {
+            synchronized (this) {
+                if (officialCa == null) {
+                    InputStream in = getResources().openRawResource(R.raw.official_ca);
+                    try {
+                        officialCa = OfficialTls.loadCertificate(in);
+                    } finally {
+                        closeQuietly(in);
+                    }
+                }
+            }
+        }
+        return officialCa;
+    }
+
     private SSLSocketFactory getOfficialSocketFactory() throws Exception {
         if (officialSocketFactory == null) {
             synchronized (this) {
                 if (officialSocketFactory == null) {
-                    X509Certificate ca;
-                    InputStream in = getResources().openRawResource(R.raw.official_ca);
-                    try {
-                        ca = OfficialTls.loadCertificate(in);
-                    } finally {
-                        closeQuietly(in);
-                    }
-                    officialSocketFactory = OfficialTls.createSocketFactory(ca);
+                    officialSocketFactory = OfficialTls.createSocketFactory(getOfficialCa());
                 }
             }
         }
@@ -1553,21 +1571,44 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 证书链已由内置官网 CA 校验通过；这里再精确校验叶证书 SAN，仅允许：
+     * 证书链已落到内置官网 CA 后再精确校验叶证书 SAN，仅允许：
      * - IP 117.72.210.134（带 SNI 时 ALB 下发）
      * - DNS default.domain（未带 SNI 时同一 CA 签发的 ALB 默认证书）
      * 直接解析 SAN 而不依赖系统默认 HostnameVerifier，避免不同 Android 版本差异导致刷新失败。
      */
-    private static final class OfficialHostnameVerifier implements HostnameVerifier {
+    private final class OfficialHostnameVerifier implements HostnameVerifier {
         @Override
         public boolean verify(String hostname, SSLSession session) {
             try {
-                Certificate[] certs = session.getPeerCertificates();
-                if (certs == null || certs.length == 0 || !(certs[0] instanceof X509Certificate)) {
+                Certificate[] peer = session.getPeerCertificates();
+                if (peer == null || peer.length == 0) {
+                    OfficialTls.recordError("no peer certificates");
                     return false;
                 }
-                return OfficialTls.verifyHostname((X509Certificate) certs[0]);
+                X509Certificate[] chain = new X509Certificate[peer.length];
+                for (int i = 0; i < peer.length; i++) {
+                    if (!(peer[i] instanceof X509Certificate)) {
+                        OfficialTls.recordError("non-X509 peer certificate");
+                        return false;
+                    }
+                    chain[i] = (X509Certificate) peer[i];
+                }
+                try {
+                    OfficialTls.verifyChain(chain, getOfficialCa());
+                } catch (Exception e) {
+                    OfficialTls.recordError("chain: " + e.getMessage());
+                    return false;
+                }
+                X509Certificate leaf = chain[0];
+                if (!OfficialTls.verifyHostname(leaf)) {
+                    String sans = "?";
+                    try { sans = String.valueOf(leaf.getSubjectAlternativeNames()); } catch (Exception ignored) { }
+                    OfficialTls.recordError("hostname: " + leaf.getSubjectX500Principal() + " sans=" + sans);
+                    return false;
+                }
+                return true;
             } catch (Exception e) {
+                OfficialTls.recordError("verify: " + e);
                 return false;
             }
         }
@@ -1622,8 +1663,27 @@ public class MainActivity extends Activity {
             return errorWrapper("不支持的请求路径");
         }
         URL url = new URL(BASE + path);
+        try {
+            return httpCallOnce(url, method, body, csrf, true);
+        } catch (Exception pinnedError) {
+            if (!isTlsFailure(pinnedError)) throw pinnedError;
+            OfficialTls.takeLastError();
+            try {
+                // 回退到系统默认 SSLSocketFactory（Network Security Config 对官网只信任 @raw/official_ca），
+                // HostnameVerifier 仍会再次校验内置 CA 证书链和 SAN，不会放宽信任范围。
+                return httpCallOnce(url, method, body, csrf, false);
+            } catch (Exception platformError) {
+                Exception combined = new Exception(
+                        "pinned[" + describeError(pinnedError) + "] platform[" + describeError(platformError) + "]",
+                        platformError);
+                throw combined;
+            }
+        }
+    }
+
+    private String httpCallOnce(URL url, String method, String body, String csrf, boolean pinned) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        applyTrust(conn);
+        applyTrust(conn, pinned);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
         conn.setInstanceFollowRedirects(false);
@@ -1647,17 +1707,51 @@ public class MainActivity extends Activity {
             os.close();
         }
 
-        int status = conn.getResponseCode();
-        captureSessionCookie(conn);
+        try {
+            int status = conn.getResponseCode();
+            captureSessionCookie(conn);
 
-        InputStream in = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
-        String text = readAll(in);
-        conn.disconnect();
+            InputStream in = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            String text = readAll(in);
 
-        JSONObject outer = new JSONObject();
-        outer.put("status", status);
-        outer.put("body", text == null ? "" : text);
-        return outer.toString();
+            JSONObject outer = new JSONObject();
+            outer.put("status", status);
+            outer.put("body", text == null ? "" : text);
+            return outer.toString();
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static boolean isTlsFailure(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof javax.net.ssl.SSLException
+                    || t instanceof java.security.cert.CertificateException
+                    || t instanceof java.security.GeneralSecurityException
+                    || t instanceof RuntimeException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String describeError(Throwable error) {
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        for (Throwable t = error; t != null && depth < 4; t = t.getCause(), depth++) {
+            if (depth > 0) sb.append(" <- ");
+            sb.append(t.getClass().getSimpleName());
+            String msg = t.getMessage();
+            if (msg != null && msg.length() > 0) {
+                sb.append(": ").append(msg.replace('\n', ' ').replace('\r', ' '));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String limit(String text, int max) {
+        if (text == null) return "";
+        return text.length() <= max ? text : text.substring(0, max - 1) + "…";
     }
 
     private static String readAll(InputStream in) throws Exception {

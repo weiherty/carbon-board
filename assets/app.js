@@ -1830,7 +1830,12 @@
       if (opts.toast) {
         if (okCount === GAMES.length) toast('已刷新');
         else if (okCount > 0) toast('部分游戏刷新失败，已保留其余结果', true);
-        else toast('刷新失败，请检查网络后重试', true);
+        else {
+          var firstErr = state.errors.tanks || state.errors.carbon || state.errors.mr;
+          var detail = (firstErr && firstErr.message) ? String(firstErr.message) : '';
+          detail = detail.replace(/^网络连接失败[：:]\s*/, '');
+          toast(detail ? ('刷新失败：' + detail) : '刷新失败，请检查网络后重试', true);
+        }
       }
     });
   }

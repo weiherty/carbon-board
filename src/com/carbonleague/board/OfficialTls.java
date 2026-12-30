@@ -36,8 +36,19 @@ final class OfficialTls {
     static final String OFFICIAL_FALLBACK_HOST = "default.domain";
     private static final int MAX_CHAIN_DEPTH = 8;
     private static final Pattern CN_PATTERN = Pattern.compile("(?:^|,)CN=([^,]+)");
+    private static final ThreadLocal<String> LAST_ERROR = new ThreadLocal<>();
 
     private OfficialTls() {
+    }
+
+    static void recordError(String message) {
+        if (message != null && message.length() > 0) LAST_ERROR.set(message);
+    }
+
+    static String takeLastError() {
+        String message = LAST_ERROR.get();
+        LAST_ERROR.remove();
+        return message;
     }
 
     static X509Certificate loadCertificate(InputStream in) throws CertificateException {

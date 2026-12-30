@@ -73,7 +73,7 @@ keytool -genkeypair -keystore "$KEYSTORE_PATH" \
 ./build.sh
 ```
 
-输出文件位于 `dist/CarbonBoard-v1.0.21.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
+输出文件位于 `dist/CarbonBoard-v1.0.22.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
 
 可选环境变量：`ANDROID_HOME`（未设置 `ANDROID_SDK_ROOT` 时使用）、`KEY_ALIAS`、`KEY_PASSWORD`（未设置时与 `KEYSTORE_PASSWORD` 相同）。
 
@@ -94,7 +94,7 @@ python3 test-preview/verify_real.py
 
 - 页面数据来自 `https://117.72.210.134` 官网接口。
 - 应用内更新优先读取 GitHub API `releases/latest`（获取版本号、更新说明、APK 大小与 SHA-256），API 不可用时回退到 `releases/latest` 重定向；下载地址限定为 `https://github.com/weiherty/carbon-board/releases/...`。下载完成后校验 SHA-256（若发布资产提供 digest）、ZIP 结构、包名、versionCode 必须大于当前版本、签名证书必须与当前安装包一致，校验通过后才通过 `FileProvider` 交给系统安装器。已下载的最新版 APK 会在下次启动检查时识别为“可安装”。
-- 官网证书由内部 CA 签发且不包含在 Android 系统信任库中：`res/xml/network_security_config.xml` 仅对 `117.72.210.134` 固定信任 `res/raw/official_ca.pem`；`OfficialTls` 直接验证叶证书到内置 CA 的签名链，并解析叶证书 SAN，精确限定只允许 `117.72.210.134`（IP SAN）或同一内置 CA 签发的 ALB 默认证书 `default.domain`。该路径不依赖系统 `TrustManagerFactory` 与 Network Security Config 的 CT 策略，避免 Android 17（targetSdk 37）默认启用证书透明度后内部 CA 证书握手失败；仍然只信任内置官网 CA，不会接受其他证书。GitHub 请求继续使用系统默认 CA 与证书透明度校验。若官网更换证书链，需要同步更新 `res/raw/official_ca.pem`。
+- 官网证书由内部 CA 签发且不包含在 Android 系统信任库中：`res/xml/network_security_config.xml` 仅对 `117.72.210.134` 固定信任 `res/raw/official_ca.pem`；`OfficialTls` 直接验证叶证书到内置 CA 的签名链，并解析叶证书 SAN，精确限定只允许 `117.72.210.134`（IP SAN）或同一内置 CA 签发的 ALB 默认证书 `default.domain`。该路径不依赖系统 `TrustManagerFactory` 与 Network Security Config 的 CT 策略，避免 Android 17（targetSdk 37）默认启用证书透明度后内部 CA 证书握手失败；若自定义 TLS 会话建立失败，会回退到系统默认 SSLSocketFactory（Network Security Config 对官网同样只信任 `@raw/official_ca`），并由同一 HostnameVerifier 再次校验内置 CA 证书链与 SAN。刷新失败时 Toast 会显示精简异常原因，logcat（CarbonBoard）保留完整堆栈，便于排查。GitHub 请求继续使用系统默认 CA 与证书透明度校验。若官网更换证书链，需要同步更新 `res/raw/official_ca.pem`。
 - 前端版本号通过原生桥 `Native.appVersion()` 读取 `BuildConfig.VERSION_NAME`，浏览器预览时降级为 `dev`。
 - 策略提交前会按官网要求完成 `/api/antibot/challenge` 的 SHA-256 工作量证明，再向 `/api/submit` 发送 `multipart/form-data` 请求。
 - 签名密钥、构建产物、测试截图和官网前端参考资料不纳入版本控制。
