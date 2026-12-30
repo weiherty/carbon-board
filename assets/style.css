@@ -1188,6 +1188,24 @@ a { color: inherit; text-decoration: none; }
 .submit-quota-line { margin: 8px 2px 0; font-size: 10.5px; line-height: 1.6; color: var(--muted-3); }
 .submit-form { margin-top: 2px; }
 .label-opt { margin-left: 4px; font-weight: 500; color: var(--muted-3); }
+.label-opt.negative, .label-opt.negative output { color: var(--pink); }
+.label-opt output { font-variant-numeric: tabular-nums; }
+.submit-games {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
+.submit-game-btn { height: 34px; padding: 0 4px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--muted-2); white-space: nowrap; }
+.submit-game-btn.active { background: var(--accent); color: var(--accent-ink); }
+.submit-game-btn:disabled { opacity: 0.55; }
+.submit-select { height: 42px; padding: 0 10px; font-size: 13px; font-weight: 600; }
+.submit-tank-spec { margin: 7px 2px 0; font-size: 11px; line-height: 1.6; font-weight: 600; color: var(--text-2); }
+.submit-tank-desc { margin: 4px 2px 0; font-size: 10.5px; line-height: 1.6; color: var(--muted-3); }
+.submit-mr-hint { margin-top: 8px; }
 .submit-public {
   display: flex;
   align-items: flex-start;

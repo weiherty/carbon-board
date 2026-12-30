@@ -10,14 +10,52 @@ import java.util.Locale;
 /**
  * 官网策略提交的纯 Java 辅助逻辑：
  * 1) /api/antibot/challenge 的 SHA-256 工作量证明；
- * 2) POST /api/submit 的 multipart/form-data 请求体。
+ * 2) 三个游戏提交接口的 multipart/form-data 请求体。
  * 不依赖 Android API，便于单独验证。
  */
 final class StrategyUpload {
     static final int MAX_SOURCE_BYTES = 10_000_000;
     static final int MAX_ANTIBOT_ATTEMPTS = 5_000_000;
+    static final String DEFAULT_TANK_TYPE = "cruiser";
+    private static final String[] TANK_TYPES = {"cruiser", "scout", "sniper", "barrage", "heavy", "assault"};
 
     private StrategyUpload() { }
+
+    static String normalizeGame(String game) {
+        String g = game == null ? "" : game.trim().toLowerCase(Locale.ROOT);
+        if ("mr".equals(g) || "microrts".equals(g)) return "microrts";
+        if ("carbon".equals(g) || "tanks".equals(g)) return g;
+        return null;
+    }
+
+    static String submitPath(String game) {
+        String g = normalizeGame(game);
+        if ("tanks".equals(g)) return "/api/tanks/submit";
+        if ("microrts".equals(g)) return "/api/microrts/submit";
+        if ("carbon".equals(g)) return "/api/submit";
+        throw new IllegalArgumentException("unsupported game");
+    }
+
+    static String pagePath(String game) {
+        String g = normalizeGame(game);
+        if ("tanks".equals(g)) return "/tanks/";
+        if ("microrts".equals(g)) return "/microrts/";
+        if ("carbon".equals(g)) return "/carbon/";
+        throw new IllegalArgumentException("unsupported game");
+    }
+
+    static String defaultPasteFilename(String game) {
+        return "microrts".equals(normalizeGame(game)) ? "agent.py" : "submission.py";
+    }
+
+    static String normalizeTankType(String tankType) {
+        String t = tankType == null ? "" : tankType.trim().toLowerCase(Locale.ROOT);
+        if (t.length() == 0) return DEFAULT_TANK_TYPE;
+        for (String id : TANK_TYPES) {
+            if (id.equals(t)) return t;
+        }
+        return null;
+    }
 
     /** 与官网前端 antibotSolve 同口径：SHA-256(token + ":" + attempt) 的十六进制以 difficulty 个 0 开头。 */
     static String solveAntibot(String token, int difficulty) throws Exception {
@@ -67,15 +105,32 @@ final class StrategyUpload {
                 + Long.toHexString(random.nextLong() & Long.MAX_VALUE);
     }
 
-    static byte[] buildMultipart(String boundary, String name, String description, boolean isPublic,
-                                 String token, String solution, String filename, byte[] fileBytes) throws IOException {
+    static byte[] buildMultipart(String boundary, String game, String name, String description,
+                                 boolean isPublic, String tankType, String token, String solution,
+                                 String filename, byte[] fileBytes) throws IOException {
         if (boundary == null || boundary.length() == 0) throw new IllegalArgumentException("missing boundary");
+        String normalizedGame = normalizeGame(game);
+        if (normalizedGame == null) throw new IllegalArgumentException("unsupported game");
+        String normalizedTankType = null;
+        if ("tanks".equals(normalizedGame)) {
+            normalizedTankType = normalizeTankType(tankType);
+            if (normalizedTankType == null) throw new IllegalArgumentException("invalid tank type");
+        }
         if (fileBytes == null) fileBytes = new byte[0];
-        String safeName = safeFilename(filename);
+        String safeName = (filename == null || filename.trim().length() == 0)
+                ? defaultPasteFilename(normalizedGame) : safeFilename(filename);
         ByteArrayOutputStream out = new ByteArrayOutputStream(fileBytes.length + 1024);
         appendField(out, boundary, "name", name == null ? "" : name);
         appendField(out, boundary, "description", description == null ? "" : description);
-        if (isPublic) appendField(out, boundary, "is_public", "on");
+        if (isPublic) {
+            appendField(out, boundary, "is_public", "on");
+        } else if ("microrts".equals(normalizedGame)) {
+            // 官网 microRTS 表单未勾选公开时会显式提交 is_public=off
+            appendField(out, boundary, "is_public", "off");
+        }
+        if ("tanks".equals(normalizedGame)) {
+            appendField(out, boundary, "tank_type", normalizedTankType);
+        }
         appendField(out, boundary, "antibot_token", token == null ? "" : token);
         appendField(out, boundary, "antibot_solution", solution == null ? "" : solution);
         // 官网同款蜜罐字段，正常提交保持为空

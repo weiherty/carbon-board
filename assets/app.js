@@ -5270,9 +5270,85 @@
 
   /* ---------------- 策略提交 ---------------- */
   var MAX_SUBMIT_SOURCE_BYTES = 10000000;
+  var SUBMIT_GAMES = [
+    { key: 'carbon', label: '捕碳' },
+    { key: 'mr', label: 'microRTS' },
+    { key: 'tanks', label: '坦克混战' }
+  ];
+  /* 与官网 /tanks/src/arena/tank-types.js 保持一致 */
+  var TANK_TYPES = [
+    { id: 'cruiser', name: '巡航型', maxHp: 4, moveSpeed: 120, turnSpeed: 3, bulletSpeed: 180, maxBullets: 6,
+      description: '均衡机动、火力与耐久，适合稳健巡逻和反弹射击。' },
+    { id: 'scout', name: '侦察型', maxHp: 3, moveSpeed: 165, turnSpeed: 4.125, bulletSpeed: 220, maxBullets: 5,
+      description: '移速最快、弹速偏快，擅长躲弹和抢安全区；血量较低。' },
+    { id: 'sniper', name: '狙击型', maxHp: 2, moveSpeed: 105, turnSpeed: 2.625, bulletSpeed: 320, maxBullets: 4,
+      description: '弹速快，第三次反弹即消散并回收弹位；机动慢，打空容易缺弹。' },
+    { id: 'barrage', name: '弹幕型', maxHp: 3, moveSpeed: 105, turnSpeed: 2.625, bulletSpeed: 145, maxBullets: 9,
+      description: '容量最高，擅长封锁通道；移动较慢，需管理自己的弹幕。' },
+    { id: 'heavy', name: '重型', maxHp: 6, moveSpeed: 96, turnSpeed: 2.4, bulletSpeed: 128, maxBullets: 5,
+      description: '血量最高、弹体最粗，适合争夺路口；转移较慢，需要提前进圈。' },
+    { id: 'assault', name: '突击型', maxHp: 4, moveSpeed: 125, turnSpeed: 3.125, bulletSpeed: 195, maxBullets: 5,
+      description: '移速与弹速兼备，擅长追击；第四次反弹即消散并回收弹位。' }
+  ];
+  var TANK_NAME_CHAR_RE;
+  try { TANK_NAME_CHAR_RE = new RegExp('^[\\p{L}\\p{N}_ .-]+$', 'u'); }
+  catch (e) { TANK_NAME_CHAR_RE = /^[A-Za-z0-9_\-. \u3400-\u9fff]+$/; }
+
   var submitState = null;
   var submitPickSeq = 0;
   var submitPickWaiters = {};
+
+  function normalizeSubmitGame(game) {
+    return (game === 'carbon' || game === 'mr' || game === 'tanks') ? game : 'carbon';
+  }
+  function submitGameNativeKey(game) {
+    return game === 'mr' ? 'microrts' : normalizeSubmitGame(game);
+  }
+  function normalizeSubmitName(value) {
+    var s = value == null ? '' : String(value);
+    try { s = s.normalize('NFKC'); } catch (e) { /* ignore */ }
+    return s.trim();
+  }
+  function isHanCodePoint(cp) {
+    return cp === 0x3007 || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff)
+      || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x2fa1f)
+      || (cp >= 0x30000 && cp <= 0x323af);
+  }
+  function tankNameUnits(text) {
+    var s = text == null ? '' : String(text);
+    var units = 0;
+    for (var i = 0; i < s.length; i++) {
+      var cp = s.codePointAt ? s.codePointAt(i) : s.charCodeAt(i);
+      if (s.codePointAt && cp > 0xffff) i++;
+      units += isHanCodePoint(cp) ? 2 : 1;
+    }
+    return units;
+  }
+  function isValidTankName(name) {
+    return !!name && TANK_NAME_CHAR_RE.test(name);
+  }
+  function tankTypeById(id) {
+    for (var i = 0; i < TANK_TYPES.length; i++) if (TANK_TYPES[i].id === id) return TANK_TYPES[i];
+    return TANK_TYPES[0];
+  }
+  function isValidTankType(id) {
+    for (var i = 0; i < TANK_TYPES.length; i++) if (TANK_TYPES[i].id === id) return true;
+    return false;
+  }
+  function submitCharCount(text) {
+    var s = text == null ? '' : String(text);
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var cp = s.codePointAt ? s.codePointAt(i) : s.charCodeAt(i);
+      if (s.codePointAt && cp > 0xffff) i++;
+      n++;
+    }
+    return n;
+  }
+  function tankSpecText(t) {
+    return '移速 ' + t.moveSpeed + ' · 转速 ' + Math.round(t.turnSpeed * 180 / Math.PI) + '°/秒 · 弹速 '
+      + t.bulletSpeed + ' · 容量 ' + t.maxBullets + ' 发 · 血量 ' + t.maxHp;
+  }
 
   window.__nativeFileDone = function (id) {
     var p = submitPickWaiters[id];
@@ -5363,10 +5439,22 @@
     return '文件选择失败，请重试';
   }
 
-  function openSubmitSheet() {
+  function openSubmitSheet(game) {
     if (!state.user) { openAccountSheet('login'); return; }
     if (submitState && submitState.file) clearNativeSubmitFile(submitState.file.handle);
-    submitState = { mode: 'file', file: null, picking: false, busy: false, error: '' };
+    var initialGame = normalizeSubmitGame(game || state.tab);
+    submitState = { game: initialGame, mode: 'file', file: null, picking: false, busy: false, error: '' };
+    var gameButtons = '';
+    for (var gi = 0; gi < SUBMIT_GAMES.length; gi++) {
+      var gg = SUBMIT_GAMES[gi];
+      gameButtons += '<button type="button" class="submit-game-btn' + (gg.key === initialGame ? ' active' : '') +
+        '" data-submit-game="' + gg.key + '" aria-pressed="' + (gg.key === initialGame) + '">' + esc(gg.label) + '</button>';
+    }
+    var tankOptions = '';
+    for (var ti = 0; ti < TANK_TYPES.length; ti++) {
+      var tt = TANK_TYPES[ti];
+      tankOptions += '<option value="' + tt.id + '">' + esc(tt.name + ' · ' + tt.maxHp + ' 血') + '</option>';
+    }
     var q = quotaInfo();
     var quotaHtml = quotaPanelHtml();
     var quotaLine = q
@@ -5381,13 +5469,25 @@
       '<div class="submit-quota-line">' + esc(quotaLine) + '</div>' +
       '<form id="submitForm" class="submit-form" autocomplete="off" novalidate>' +
         '<div class="form-field">' +
-          '<label for="submitName">策略名称</label>' +
+          '<label id="submitGameLabel">选择提交的游戏</label>' +
+          '<div class="submit-games" role="group" aria-labelledby="submitGameLabel">' + gameButtons + '</div>' +
+        '</div>' +
+        '<div class="form-field">' +
+          '<label for="submitName">策略名称 <span class="label-opt" id="submitNameCountWrap" hidden><span>中文占 2，其余占 1</span> · <output id="submitNameCount">0 / 12</output></span></label>' +
           '<input class="text-input" id="submitName" type="text" maxlength="40" placeholder="例如：GreenCollector-v1" autocapitalize="off" spellcheck="false">' +
         '</div>' +
         '<div class="form-field">' +
           '<label for="submitDesc">策略说明 <span class="label-opt">可选</span></label>' +
           '<input class="text-input" id="submitDesc" type="text" maxlength="200" placeholder="用一句话介绍你的想法" autocapitalize="off" spellcheck="false">' +
         '</div>' +
+        '<div class="form-field" id="submitTankField" hidden>' +
+          '<label for="submitTankType">初始坦克型号</label>' +
+          '<select class="text-input submit-select" id="submitTankType">' + tankOptions + '</select>' +
+          '<p class="submit-tank-spec" id="submitTankSpec"></p>' +
+          '<p class="submit-tank-desc" id="submitTankDesc"></p>' +
+          '<p class="form-hint">初始型号公开，前 1 秒准备期内脚本可换型一次。正式赛请使用最新引擎测试。</p>' +
+        '</div>' +
+        '<p class="form-hint submit-mr-hint" id="submitMrHint" hidden>入口函数为 agent(observation, configuration)，一次提交参加三个尺寸。</p>' +
         '<label class="submit-public">' +
           '<input type="checkbox" id="submitPublic">' +
           '<span class="submit-public-copy"><b>公开这份策略源码</b><small>默认不公开。勾选后其他参赛者可下载；可在“我的策略”修改。已下载的副本无法收回。</small></span>' +
@@ -5401,7 +5501,7 @@
           '<label class="submit-paste-label" for="submitCode">完整 Python 策略代码</label>' +
           '<textarea class="text-input code-input" id="submitCode" rows="8" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="def agent(observation, configuration):&#10;    return {}"></textarea>' +
           '<div class="paste-count" id="submitCodeCount"></div>' +
-          '<p class="form-hint">保留原始缩进，以 submission.py 提交。与上传文件使用相同的大小和运行限制。</p>' +
+          '<p class="form-hint" id="submitPasteHint">保留原始缩进，以 submission.py 提交。与上传文件使用相同的大小和运行限制。</p>' +
         '</div>' +
         '<p class="form-error" id="submitError" role="alert"></p>' +
         '<button type="submit" class="btn primary block" id="submitBtn">提交并排队</button>' +
@@ -5417,16 +5517,74 @@
     }
     var codeEl = $('submitCode');
     if (codeEl) codeEl.addEventListener('input', updateSubmitPasteCount);
+    var nameEl = $('submitName');
+    if (nameEl) nameEl.addEventListener('input', updateSubmitNameMeta);
+    var tankEl = $('submitTankType');
+    if (tankEl) tankEl.addEventListener('change', updateSubmitTankSpec);
     paintSubmitDynamic();
     try {
       if (window.Native && typeof window.Native.prepareStrategyUpload === 'function') window.Native.prepareStrategyUpload();
     } catch (e) { /* ignore */ }
   }
 
+  function setSubmitGame(game) {
+    if (!submitState || submitState.busy) return;
+    var next = normalizeSubmitGame(game);
+    if (next === submitState.game) return;
+    submitState.game = next;
+    submitState.error = '';
+    paintSubmitDynamic();
+  }
+
+  function updateSubmitNameMeta() {
+    if (!submitState) return;
+    var isTank = submitState.game === 'tanks';
+    var wrap = $('submitNameCountWrap');
+    var countEl = $('submitNameCount');
+    var input = $('submitName');
+    if (wrap) wrap.hidden = !isTank;
+    if (!isTank) return;
+    var units = tankNameUnits(normalizeSubmitName(input ? input.value : ''));
+    if (countEl) countEl.textContent = units + ' / 12';
+    if (wrap) wrap.classList.toggle('negative', units > 12);
+  }
+
+  function updateSubmitTankSpec() {
+    if (!submitState) return;
+    var sel = $('submitTankType');
+    var t = tankTypeById(sel ? sel.value : 'cruiser');
+    var specEl = $('submitTankSpec');
+    if (specEl) specEl.textContent = trText(tankSpecText(t));
+    var descEl = $('submitTankDesc');
+    if (descEl) descEl.textContent = trText(t.description);
+  }
+
+  function paintSubmitGameUi() {
+    if (!submitState) return;
+    var root = $('sheetContent');
+    var btns = root ? root.querySelectorAll('[data-submit-game]') : [];
+    for (var i = 0; i < btns.length; i++) {
+      var on = btns[i].getAttribute('data-submit-game') === submitState.game;
+      btns[i].classList.toggle('active', on);
+      btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    var tankField = $('submitTankField');
+    if (tankField) tankField.hidden = submitState.game !== 'tanks';
+    var mrHint = $('submitMrHint');
+    if (mrHint) mrHint.hidden = submitState.game !== 'mr';
+    var pasteHint = $('submitPasteHint');
+    if (pasteHint) pasteHint.textContent = trText(submitState.game === 'mr'
+      ? '保留原始缩进，以 agent.py 提交。与上传文件使用相同的大小和运行限制。'
+      : '保留原始缩进，以 submission.py 提交。与上传文件使用相同的大小和运行限制。');
+    updateSubmitNameMeta();
+    updateSubmitTankSpec();
+  }
+
   function paintSubmitDynamic() {
     var sh = $('sheet');
     if (!submitState || !sh || sh.hidden || sh.getAttribute('data-sheet-kind') !== 'submit') return;
     var busy = !!submitState.busy;
+    paintSubmitGameUi();
     var filePanel = $('submitFilePanel');
     if (filePanel) {
       if (submitState.file) {
@@ -5558,15 +5716,29 @@
   function submitStrategy() {
     if (!submitState || submitState.busy) return;
     if (!state.user) { closeSheet(true); openAccountSheet('login'); return; }
+    var game = normalizeSubmitGame(submitState.game);
+    var nativeGame = submitGameNativeKey(game);
     var nameEl = $('submitName');
     var descEl = $('submitDesc');
     var pubEl = $('submitPublic');
     var codeEl = $('submitCode');
-    var name = nameEl ? nameEl.value.trim() : '';
+    var tankEl = $('submitTankType');
+    var rawName = nameEl ? nameEl.value : '';
+    var name = game === 'tanks' ? normalizeSubmitName(rawName) : rawName.trim();
     var description = descEl ? descEl.value.trim() : '';
     var isPublic = !!(pubEl && pubEl.checked);
-    if (name.length < 2) { setSubmitError('策略名称至少需要 2 个字符', 'submitName'); return; }
-    if (name.length > 40) { setSubmitError('策略名称最多 40 个字符', 'submitName'); return; }
+    if (submitCharCount(name) < 2) { setSubmitError('策略名称至少需要 2 个字符', 'submitName'); return; }
+    if (game === 'tanks') {
+      if (!isValidTankName(name)) { setSubmitError('请使用中英文、数字、空格、点、下划线或短横线。', 'submitName'); return; }
+      if (tankNameUnits(name) > 12) { setSubmitError('策略名最多 12 个计数单位，中文占 2。', 'submitName'); return; }
+    } else if (name.length > 40) {
+      setSubmitError('策略名称最多 40 个字符', 'submitName'); return;
+    }
+    var tankType = '';
+    if (game === 'tanks') {
+      tankType = tankEl ? tankEl.value : '';
+      if (!isValidTankType(tankType)) { setSubmitError('请选择有效的初始坦克型号', 'submitTankType'); return; }
+    }
     if (description.length > 200) { setSubmitError('策略说明最多 200 个字符', 'submitDesc'); return; }
     var q = quotaInfo();
     if (q && q.remaining <= 0) { setSubmitError('今日提交额度已用完，北京时间零点重置'); return; }
@@ -5590,23 +5762,20 @@
       var csrf = state.session && state.session.csrf ? state.session.csrf : '';
       if (mode === 'file') {
         return nativeUploadRequest(function (id) {
-          window.Native.uploadStrategyFile(id, file.handle, name, description, isPublic ? '1' : '0', csrf);
+          window.Native.uploadStrategyFile(id, file.handle, name, description, isPublic ? '1' : '0', csrf, nativeGame, tankType);
         });
       }
       return nativeUploadRequest(function (id) {
-        window.Native.uploadStrategyPaste(id, code, name, description, isPublic ? '1' : '0', csrf);
+        window.Native.uploadStrategyPaste(id, code, name, description, isPublic ? '1' : '0', csrf, nativeGame, tankType);
       });
     }).then(function () {
       var submittedName = name;
+      var submittedGame = game;
       closeSheet(true);
       toast('提交成功，策略已进入评测队列', false, submittedName);
       refreshSession().catch(function () { return null; }).then(function () {
-        if (state.mode === 'mine') {
-          renderAll();
-          loadData();
-        } else {
-          enterMine();
-        }
+        state.tab = submittedGame;
+        enterMine();
       });
     }).catch(function (err) {
       if (!submitState) return;
@@ -6420,13 +6589,15 @@
 
   $('sheet').addEventListener('click', function (ev) {
     var t = ev.target;
-    var submitEl = t.closest ? t.closest('[data-submit-act], [data-submit-mode]') : null;
+    var submitEl = t.closest ? t.closest('[data-submit-act], [data-submit-mode], [data-submit-game]') : null;
     if (submitEl) {
       var submitAct = submitEl.getAttribute('data-submit-act');
       if (submitAct === 'pick-file') { pickStrategyFile(); return; }
       if (submitAct === 'clear-file') { clearSelectedSubmitFile(); return; }
       var submitMode = submitEl.getAttribute('data-submit-mode');
       if (submitMode) { setSubmitMode(submitMode); return; }
+      var submitGame = submitEl.getAttribute('data-submit-game');
+      if (submitGame) { setSubmitGame(submitGame); return; }
     }
     var outcomeEl = t.closest ? t.closest('[data-match-outcome]') : null;
     if (outcomeEl && matchState) {

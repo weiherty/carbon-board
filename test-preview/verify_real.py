@@ -423,13 +423,13 @@ def build_real_mock(user_name):
     },
     clearStrategyFile: function(handle) { window.__MOCK_FILE_CLEARED__.push(handle); },
     prepareStrategyUpload: function() { window.__MOCK_PREPARE_COUNT__++; },
-    uploadStrategyFile: function(id, handle, name, description, isPublic, csrf) {
-      var call = {kind: 'file', handle: handle, name: name, description: description, isPublic: isPublic, csrf: csrf};
+    uploadStrategyFile: function(id, handle, name, description, isPublic, csrf, game, tankType) {
+      var call = {kind: 'file', handle: handle, name: name, description: description, isPublic: isPublic, csrf: csrf, game: game, tankType: tankType};
       window.__MOCK_SUBMIT_CALLS__.push(call);
       mockCompleteUpload(id, 'file', call);
     },
-    uploadStrategyPaste: function(id, code, name, description, isPublic, csrf) {
-      var call = {kind: 'paste', code: code, name: name, description: description, isPublic: isPublic, csrf: csrf};
+    uploadStrategyPaste: function(id, code, name, description, isPublic, csrf, game, tankType) {
+      var call = {kind: 'paste', code: code, name: name, description: description, isPublic: isPublic, csrf: csrf, game: game, tankType: tankType};
       window.__MOCK_SUBMIT_CALLS__.push(call);
       mockCompleteUpload(id, 'paste', call);
     },
@@ -3492,6 +3492,198 @@ def run_ui_submit_test(browser, url):
 
 
 
+def run_ui_submit_games_test(browser, url):
+    print("== N2. 三游戏提交：游戏选择/坦克车型/名称规则/microRTS 参数/英文窄屏 ==")
+
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="zh-CN")
+    ctx.add_init_script(build_real_mock("豆包奶豆"))
+    page = ctx.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(url)
+    page.wait_for_timeout(750)
+
+    # 默认跟随当前游戏页：Carbon
+    page.click('#contextBar [data-ctx="submit"]')
+    page.wait_for_selector('#submitForm', timeout=5000)
+    check(page.locator('[data-submit-game]').count() == 3
+          and page.locator('[data-submit-game="carbon"]').get_attribute('aria-pressed') == 'true'
+          and not page.locator('#submitTankField').is_visible()
+          and not page.locator('#submitMrHint').is_visible()
+          and not page.locator('#submitNameCountWrap').is_visible(),
+          "默认选中当前捕碳页，隐藏坦克与 microRTS 专属字段")
+
+    # 切换到坦克：字段、车型参数与名称计数
+    page.click('[data-submit-game="tanks"]')
+    page.wait_for_timeout(60)
+    check(page.locator('[data-submit-game="tanks"]').get_attribute('aria-pressed') == 'true'
+          and page.locator('[data-submit-game="carbon"]').get_attribute('aria-pressed') == 'false'
+          and page.locator('#submitTankField').is_visible()
+          and not page.locator('#submitMrHint').is_visible()
+          and page.locator('#submitNameCountWrap').is_visible(),
+          "选择坦克混战显示初始车型与计数单位提示")
+    check(page.locator('#submitTankType option').count() == 6
+          and page.locator('#submitTankType').input_value() == 'cruiser'
+          and page.locator('#submitTankSpec').inner_text() == "移速 120 · 转速 172°/秒 · 弹速 180 · 容量 6 发 · 血量 4",
+          "坦克初始车型默认巡航型并展示官网参数", page.locator('#submitTankSpec').inner_text())
+    page.select_option('#submitTankType', 'heavy')
+    page.wait_for_timeout(40)
+    check(page.locator('#submitTankSpec').inner_text() == "移速 96 · 转速 138°/秒 · 弹速 128 · 容量 5 发 · 血量 6"
+          and '血量最高' in page.locator('#submitTankDesc').inner_text(),
+          "切换重型后参数与说明同步更新",
+          (page.locator('#submitTankSpec').inner_text(), page.locator('#submitTankDesc').inner_text()))
+    page.fill('#submitName', '坦克策略一二三')
+    check(page.locator('#submitNameCount').inner_text() == "14 / 12"
+          and 'negative' in (page.locator('#submitNameCountWrap').get_attribute('class') or ''),
+          "坦克名称计数单位实时更新（中文占 2）", page.locator('#submitNameCount').inner_text())
+    page.fill('#submitName', '重装坦克')
+    check(page.locator('#submitNameCount').inner_text() == "8 / 12"
+          and 'negative' not in (page.locator('#submitNameCountWrap').get_attribute('class') or ''),
+          "合规坦克名称计数不超限")
+
+    # 坦克名称校验
+    page.fill('#submitName', 'A')
+    page.click('#submitBtn')
+    page.wait_for_timeout(60)
+    check(page.locator('#submitError').inner_text() == "策略名称至少需要 2 个字符",
+          "坦克名称过短被拦截", page.locator('#submitError').inner_text())
+    page.fill('#submitName', '坦克@')
+    page.click('#submitBtn')
+    page.wait_for_timeout(60)
+    check(page.locator('#submitError').inner_text() == "请使用中英文、数字、空格、点、下划线或短横线。",
+          "坦克名称非法字符被拦截", page.locator('#submitError').inner_text())
+    page.fill('#submitName', '坦克策略一二三')
+    page.click('#submitBtn')
+    page.wait_for_timeout(60)
+    check(page.locator('#submitError').inner_text() == "策略名最多 12 个计数单位，中文占 2。",
+          "坦克名称超过 12 计数单位被拦截", page.locator('#submitError').inner_text())
+    page.fill('#submitName', '重装坦克')
+    page.click('#submitBtn')
+    page.wait_for_timeout(60)
+    check(page.locator('#submitError').inner_text() == "请选择非空 .py 策略文件",
+          "坦克名称合规后继续校验文件")
+    check(len(page.evaluate("window.__MOCK_SUBMIT_CALLS__")) == 0, "坦克名称校验失败时不调用原生上传")
+
+    # 坦克粘贴代码提交
+    page.click('[data-submit-mode="paste"]')
+    check('submission.py' in page.locator('#submitPasteHint').inner_text(),
+          "坦克粘贴模式仍按 submission.py 提交")
+    page.fill('#submitCode', "def agent(observation, configuration):\n    return {}\n")
+    page.evaluate("window.__MOCK_SUBMIT_DELAY__ = 20")
+    page.click('#submitBtn')
+    page.wait_for_selector('#sheet', state='hidden', timeout=5000)
+    call = page.evaluate("window.__MOCK_SUBMIT_CALLS__.slice(-1)[0]")
+    check(call["kind"] == "paste" and call["game"] == "tanks" and call["tankType"] == "heavy"
+          and call["name"] == "重装坦克" and call["isPublic"] == "0",
+          "坦克提交携带 game=tanks、tank_type 与规范化名称", call)
+    page.wait_for_function("window.__app.state.mode === 'mine' && window.__app.state.tab === 'tanks' && window.__app.state.session && window.__app.state.session.remaining === 9", timeout=5000)
+    check(page.locator('#gameTabs .game-tab.active').get_attribute('data-tab') == 'tanks',
+          "坦克提交成功后自动切到坦克混战的我的策略")
+
+    # 坦克文件上传 + 全角“Tank－甲”NFKC 规范化 + 公开 + 侦察型
+    page.click('#contextBar [data-ctx="submit"]')
+    page.wait_for_selector('#submitForm', timeout=3000)
+    page.select_option('#submitTankType', 'scout')
+    page.fill('#submitName', 'Ｔａｎｋ－甲')
+    check(page.locator('#submitNameCount').inner_text() == "7 / 12",
+          "坦克名称按键位规范化后计数", page.locator('#submitNameCount').inner_text())
+    page.check('#submitPublic')
+    page.evaluate("window.__MOCK_PICK_RESULT__ = {ok:true, handle:'ft1', name:'tank_agent.py', size:2048}; window.__MOCK_PICK_DELAY__ = 5")
+    page.click('[data-submit-act="pick-file"]')
+    page.wait_for_selector('.upload-file-card', timeout=3000)
+    page.evaluate("window.__MOCK_SUBMIT_DELAY__ = 20")
+    page.click('#submitBtn')
+    page.wait_for_selector('#sheet', state='hidden', timeout=5000)
+    call = page.evaluate("window.__MOCK_SUBMIT_CALLS__.slice(-1)[0]")
+    check(call["kind"] == "file" and call["handle"] == "ft1" and call["game"] == "tanks"
+          and call["tankType"] == "scout" and call["name"] == "Tank-甲" and call["isPublic"] == "1",
+          "坦克文件上传携带规范化名称、侦察型与公开选项", call)
+    page.wait_for_function("window.__app.state.session && window.__app.state.session.remaining === 8", timeout=5000)
+
+    # 从坦克页打开，可改选 microRTS；提交后切回 microRTS
+    page.click('#contextBar [data-ctx="submit"]')
+    page.wait_for_selector('#submitForm', timeout=3000)
+    check(page.locator('[data-submit-game="tanks"]').get_attribute('aria-pressed') == 'true',
+          "从坦克页再次打开时默认选中坦克混战")
+    page.click('[data-submit-game="mr"]')
+    page.wait_for_timeout(60)
+    check(page.locator('[data-submit-game="mr"]').get_attribute('aria-pressed') == 'true'
+          and not page.locator('#submitTankField').is_visible()
+          and page.locator('#submitMrHint').is_visible()
+          and not page.locator('#submitNameCountWrap').is_visible(),
+          "选择 microRTS 显示入口函数提示并隐藏坦克/计数提示")
+    page.click('[data-submit-mode="paste"]')
+    check('agent.py' in page.locator('#submitPasteHint').inner_text(),
+          "microRTS 粘贴模式按 agent.py 提交", page.locator('#submitPasteHint').inner_text())
+    page.fill('#submitName', 'MR Agent')
+    page.fill('#submitCode', "def agent(observation, configuration):\n    return {}\n")
+    page.evaluate("window.__MOCK_SUBMIT_DELAY__ = 20")
+    page.click('#submitBtn')
+    page.wait_for_selector('#sheet', state='hidden', timeout=5000)
+    call = page.evaluate("window.__MOCK_SUBMIT_CALLS__.slice(-1)[0]")
+    check(call["kind"] == "paste" and call["game"] == "microrts" and call["tankType"] == ""
+          and call["name"] == "MR Agent" and call["isPublic"] == "0",
+          "microRTS 提交映射为 game=microrts 且不带坦克型号", call)
+    page.wait_for_function("window.__app.state.mode === 'mine' && window.__app.state.tab === 'mr' && window.__app.state.session && window.__app.state.session.remaining === 7", timeout=5000)
+    check(page.locator('#gameTabs .game-tab.active').get_attribute('data-tab') == 'mr',
+          "microRTS 提交成功后自动切到 microRTS 的我的策略")
+
+    # 从 microRTS 页打开，切回捕碳
+    page.click('#contextBar [data-ctx="submit"]')
+    page.wait_for_selector('#submitForm', timeout=3000)
+    check(page.locator('[data-submit-game="mr"]').get_attribute('aria-pressed') == 'true',
+          "从 microRTS 页再次打开时默认选中 microRTS")
+    page.click('[data-submit-game="carbon"]')
+    page.wait_for_timeout(60)
+    check(page.locator('[data-submit-game="carbon"]').get_attribute('aria-pressed') == 'true'
+          and not page.locator('#submitTankField').is_visible()
+          and not page.locator('#submitMrHint').is_visible(),
+          "切回捕碳后隐藏其他游戏专属字段")
+    page.click('[data-submit-mode="paste"]')
+    check('submission.py' in page.locator('#submitPasteHint').inner_text(),
+          "切回捕碳后按 submission.py 提交")
+    page.evaluate("window.__handleBack()")
+    page.wait_for_selector('#sheet', state='hidden', timeout=3000)
+    check(not errs, "三游戏提交流程无 JS 报错", errs)
+    ctx.close()
+
+    # 英文 + 320px 窄屏：坦克表单完整翻译且不溢出
+    ctx2 = browser.new_context(viewport={"width": 320, "height": 700}, device_scale_factor=2, locale="en-US")
+    ctx2.add_init_script(build_real_mock("豆包奶豆"))
+    page2 = ctx2.new_page()
+    errs2 = []
+    page2.on("pageerror", lambda e: errs2.append(str(e)))
+    page2.goto(url)
+    page2.wait_for_timeout(750)
+    page2.click('#contextBar [data-ctx="submit"]')
+    page2.wait_for_selector('#submitForm', timeout=3000)
+    page2.click('[data-submit-game="tanks"]')
+    page2.wait_for_timeout(60)
+    sheet_text = page2.locator('#submitForm').inner_text()
+    check(page2.locator('#submitGameLabel').inner_text() == "Choose a game"
+          and page2.locator('[data-submit-game="tanks"]').inner_text() == "Tank Battle"
+          and page2.locator('label[for="submitTankType"]').inner_text() == "Starting tank type"
+          and page2.locator('#submitTankType option').first.inner_text() == "Cruiser · 4 HP"
+          and page2.locator('#submitTankSpec').inner_text() == "Move 120 · Turn 172°/s · Bullet 180 · Ammo 6 · HP 4"
+          and 'Chinese count as 2, others 1' in sheet_text,
+          "英文坦克提交表单的字段、车型与参数翻译正确",
+          (page2.locator('#submitGameLabel').inner_text(), page2.locator('#submitTankType option').first.inner_text(),
+           page2.locator('#submitTankSpec').inner_text()))
+    page2.click('[data-submit-mode="paste"]')
+    check('Submitted as submission.py' in page2.locator('#submitPasteHint').inner_text(),
+          "英文坦克粘贴提示翻译正确", page2.locator('#submitPasteHint').inner_text())
+    geo = page2.evaluate("""() => {
+      const s = document.getElementById('sheet');
+      return {sheetOver: s.scrollWidth - s.clientWidth,
+              docOver: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+    check(geo["sheetOver"] <= 0 and geo["docOver"] <= 0,
+          "320px 英文坦克提交表单无横向溢出", geo)
+    page2.screenshot(path=os.path.join(SHOTS, "submit_07_games_tanks_320_en.png"))
+    check(not errs2, "英文 320px 坦克提交流程无 JS 报错", errs2)
+    ctx2.close()
+
+
 def run_ui_app_update_test(browser, url):
     print("== N. GitHub 更新 ==")
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
@@ -3943,6 +4135,7 @@ def main():
         run_ui_updates_test(browser, url)
         run_ui_avatar_test(browser, url)
         run_ui_submit_test(browser, url)
+        run_ui_submit_games_test(browser, url)
         browser.close()
 
     print("\n================ 结果 ================")

@@ -643,7 +643,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void uploadStrategyFile(final String id, final String handle, final String name,
-                                       final String description, final String isPublic, final String csrf) {
+                                       final String description, final String isPublic, final String csrf,
+                                       final String game, final String tankType) {
             if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
             io.execute(new Runnable() {
                 @Override
@@ -661,7 +662,7 @@ public class MainActivity extends Activity {
                     } else if (bytes.length > StrategyUpload.MAX_SOURCE_BYTES) {
                         completeRequest(id, errorWrapper("文件超过 10 MB，请重新选择"));
                     } else {
-                        runStrategyUpload(id, bytes, filename, name, description, isPublic, csrf);
+                        runStrategyUpload(id, bytes, filename, name, description, isPublic, csrf, game, tankType);
                     }
                 }
             });
@@ -669,7 +670,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void uploadStrategyPaste(final String id, final String code, final String name,
-                                        final String description, final String isPublic, final String csrf) {
+                                        final String description, final String isPublic, final String csrf,
+                                        final String game, final String tankType) {
             if (id == null || !id.matches("[A-Za-z0-9_]{1,40}")) return;
             io.execute(new Runnable() {
                 @Override
@@ -680,7 +682,8 @@ public class MainActivity extends Activity {
                     } else if (bytes.length > StrategyUpload.MAX_SOURCE_BYTES) {
                         completeRequest(id, errorWrapper("源码超过 10 MB，请缩小后提交"));
                     } else {
-                        runStrategyUpload(id, bytes, "submission.py", name, description, isPublic, csrf);
+                        runStrategyUpload(id, bytes, StrategyUpload.defaultPasteFilename(game), name, description,
+                                isPublic, csrf, game, tankType);
                     }
                 }
             });
@@ -1468,9 +1471,24 @@ public class MainActivity extends Activity {
     }
 
     private void runStrategyUpload(String id, byte[] bytes, String filename, String name,
-                                   String description, String isPublic, String csrf) {
+                                   String description, String isPublic, String csrf,
+                                   String game, String tankType) {
         try {
-            String wrapper = uploadCall(bytes, filename, name, description, flagEnabled(isPublic), csrf);
+            String normalizedGame = StrategyUpload.normalizeGame(game);
+            if (normalizedGame == null) {
+                completeRequest(id, errorWrapper("不支持的提交游戏"));
+                return;
+            }
+            String normalizedTankType = null;
+            if ("tanks".equals(normalizedGame)) {
+                normalizedTankType = StrategyUpload.normalizeTankType(tankType);
+                if (normalizedTankType == null) {
+                    completeRequest(id, errorWrapper("请选择有效的初始坦克型号"));
+                    return;
+                }
+            }
+            String wrapper = uploadCall(bytes, filename, name, description, flagEnabled(isPublic), csrf,
+                    normalizedGame, normalizedTankType);
             completeRequest(id, wrapper);
         } catch (Exception e) {
             Log.w(TAG, "strategy upload failed: " + e);
@@ -1586,12 +1604,19 @@ public class MainActivity extends Activity {
     }
 
     private String uploadCall(byte[] fileBytes, String filename, String name, String description,
-                              boolean isPublic, String csrf) throws Exception {
+                              boolean isPublic, String csrf, String game, String tankType) throws Exception {
+        String normalizedGame = StrategyUpload.normalizeGame(game);
+        if (normalizedGame == null) throw new IllegalArgumentException("unsupported game");
+        String normalizedTankType = null;
+        if ("tanks".equals(normalizedGame)) {
+            normalizedTankType = StrategyUpload.normalizeTankType(tankType);
+            if (normalizedTankType == null) throw new IllegalArgumentException("invalid tank type");
+        }
         AntibotTicket ticket = takeAntibotTicket(csrf);
         String boundary = StrategyUpload.newBoundary();
-        byte[] payload = StrategyUpload.buildMultipart(boundary, name, description, isPublic,
-                ticket.token, ticket.solution, filename, fileBytes);
-        URL url = new URL(BASE + "/api/submit");
+        byte[] payload = StrategyUpload.buildMultipart(boundary, normalizedGame, name, description, isPublic,
+                normalizedTankType, ticket.token, ticket.solution, filename, fileBytes);
+        URL url = new URL(BASE + StrategyUpload.submitPath(normalizedGame));
         HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         applyTrust(conn);
         conn.setConnectTimeout(15000);
@@ -1603,7 +1628,7 @@ public class MainActivity extends Activity {
         conn.setRequestProperty("Accept-Encoding", "identity");
         conn.setRequestProperty("User-Agent", USER_AGENT);
         conn.setRequestProperty("Origin", BASE);
-        conn.setRequestProperty("Referer", BASE + "/classic.html");
+        conn.setRequestProperty("Referer", BASE + StrategyUpload.pagePath(normalizedGame));
         String cookie = prefs.getString("cookie", "");
         if (cookie.length() > 0) conn.setRequestProperty("Cookie", cookie);
         if (csrf != null && csrf.length() > 0) conn.setRequestProperty("X-CSRF-Token", csrf);
