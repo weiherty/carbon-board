@@ -1931,3 +1931,15 @@ body.sheet-open .to-top { opacity: 0 !important; pointer-events: none !important
   .fn-card { padding: 10px; }
   .fn-row { padding: 7px 8px; gap: 7px; }
 }
+
+/* ---------- 大屏与横屏适配 ---------- */
+@media (min-width: 840px) {
+  .app { max-width: 760px; }
+  .sheet { max-width: 720px; }
+}
+@media (max-height: 480px) {
+  .sheet { max-height: 94vh; }
+  #sheet[data-sheet-kind="update"] .sheet-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #sheet[data-sheet-kind="update"] .sheet-actions .btn.primary,
+  #sheet[data-sheet-kind="update"] .sheet-actions .btn[data-act="close"] { grid-column: 1 / -1; }
+}

@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -34,6 +36,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,14 +47,20 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,21 +71,25 @@ import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 
 /**
  * 碳榜 · Carbon League 策略成绩看板
  * 原生外壳：WebView 渲染本地页面，网络请求经 JS Bridge 走系统 HTTPS 客户端
- * （官网使用自签证书，这里对 117.72.210.134 做证书信任处理）。
+ * （官网使用内部 CA 签发证书，这里仅信任随包内置 CA 并校验证书与主机名）。
  */
 public class MainActivity extends Activity {
     private static final String TAG = "CarbonBoard";
     private static final String BASE = "https://117.72.210.134";
-    private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) CarbonBoard/1.0.18";
+    private static final String OFFICIAL_HOST = "117.72.210.134";
+    private static final String OFFICIAL_ALB_FALLBACK_HOST = "default.domain";
+    private static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) CarbonBoard/" + BuildConfig.VERSION_NAME;
     private static final Pattern AVATAR_PATH = Pattern.compile("^/avatars/[0-9a-f]{64}\\.png$");
     private static final String UPDATE_REPO = "weiherty/carbon-board";
     private static final String UPDATE_API_URL = "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest";
@@ -100,7 +114,9 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, String> updateResults = new ConcurrentHashMap<>();
     private final Object updateDownloadLock = new Object();
     private volatile String updateDownloadUrl = UPDATE_APK_URL;
+    private volatile String updateExpectedSha256 = "";
     private volatile boolean pendingInstallAfterPermission = false;
+    private Object backCallback;
     private String pendingPickId;
     private final Object selectedFileLock = new Object();
     private String selectedFileHandle;
@@ -109,13 +125,7 @@ public class MainActivity extends Activity {
     private long selectedFileSeq;
     private final Object antibotLock = new Object();
     private AntibotTicket cachedAntibotTicket;
-    private SSLSocketFactory trustAllFactory;
-    private final HostnameVerifier trustAllHosts = new HostnameVerifier() {
-        @Override
-        public boolean verify(String hostname, SSLSession session) {
-            return true;
-        }
-    };
+    private SSLSocketFactory officialSocketFactory;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -135,7 +145,7 @@ public class MainActivity extends Activity {
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
-        ws.setAllowFileAccess(true);
+        ws.setAllowFileAccess(false);
         ws.setAllowContentAccess(false);
         ws.setSupportZoom(false);
         ws.setBuiltInZoomControls(false);
@@ -143,7 +153,7 @@ public class MainActivity extends Activity {
         ws.setTextZoom(100);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setMediaPlaybackRequiresUserGesture(true);
-        ws.setUserAgentString(ws.getUserAgentString() + " CarbonBoard/1.0.18");
+        ws.setUserAgentString(ws.getUserAgentString() + " CarbonBoard/" + BuildConfig.VERSION_NAME);
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -170,6 +180,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         applyEdgeToEdgeInsets(root);
         applySystemBars(startupDark);
+        registerBackCallback();
         webView.loadUrl("file:///android_asset/index.html");
     }
 
@@ -375,25 +386,50 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        OnBackInvokedCallback callback = new OnBackInvokedCallback() {
+            @Override
+            public void onBackInvoked() {
+                handleBackPressed();
+            }
+        };
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        backCallback = callback;
+    }
+
+    /**
+     * Android 16+ 对 targetSdk 36+ 默认启用预测性返回，系统不再调用 onBackPressed()。
+     * API 33+ 通过 OnBackInvokedCallback 接管返回，旧系统继续走 onBackPressed()。
+     */
+    private void handleBackPressed() {
         if (webView == null) {
-            super.onBackPressed();
+            finish();
             return;
         }
         webView.evaluateJavascript("(window.__handleBack && window.__handleBack()) === true",
                 new ValueCallback<String>() {
                     @Override
                     public void onReceiveValue(String value) {
-                        if (!"true".equals(value)) {
-                            MainActivity.super.onBackPressed();
-                        }
+                        if (!"true".equals(value)) finish();
                     }
                 });
     }
 
     @Override
+    public void onBackPressed() {
+        handleBackPressed();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
+        main.removeCallbacksAndMessages(null);
         io.shutdownNow();
         synchronized (selectedFileLock) {
             selectedFileHandle = null;
@@ -408,6 +444,12 @@ public class MainActivity extends Activity {
         pendingInstallAfterPermission = false;
         if (webView != null) {
             webView.removeJavascriptInterface("Native");
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(null);
+            if (rootView != null) rootView.removeView(webView);
+            webView.destroy();
+            webView = null;
         }
         super.onDestroy();
     }
@@ -652,8 +694,11 @@ public class MainActivity extends Activity {
                 public void run() {
                     String result;
                     File apk = updateApkFile();
+                    PackageInfo archive = inspectUpdateArchive(apk);
                     if (!apk.exists() || apk.length() == 0) {
                         result = updateError("no_file", "安装包尚未下载，请重新下载更新");
+                    } else if (archive == null) {
+                        result = updateError("invalid_apk", "安装包校验失败，请重新下载更新");
                     } else if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
                         pendingInstallAfterPermission = true;
                         if (openUnknownSourcesSettings()) {
@@ -680,10 +725,18 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String appVersion() {
+            return BuildConfig.VERSION_NAME;
+        }
+
+        @JavascriptInterface
         public void openUrl(String url) {
             try {
-                if (url != null && url.startsWith("http")) {
-                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                if (url == null) return;
+                Uri uri = Uri.parse(url);
+                String scheme = uri.getScheme();
+                if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                    Intent i = new Intent(Intent.ACTION_VIEW, uri);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     MainActivity.this.startActivity(i);
                 }
@@ -739,6 +792,7 @@ public class MainActivity extends Activity {
     }
 
     private String fetchLatestRelease() {
+        updateExpectedSha256 = "";
         try {
             return fetchLatestReleaseFromApi();
         } catch (NoApkAssetException e) {
@@ -784,6 +838,7 @@ public class MainActivity extends Activity {
             String publishedAt = data.optString("published_at", "");
             String assetUrl = "";
             long apkSize = 0;
+            String assetDigest = "";
             JSONArray assets = data.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
@@ -795,6 +850,7 @@ public class MainActivity extends Activity {
                         if (isAllowedAssetUrl(url)) {
                             assetUrl = url;
                             apkSize = asset.optLong("size", 0);
+                            assetDigest = asset.optString("digest", "");
                         }
                         break;
                     }
@@ -803,11 +859,13 @@ public class MainActivity extends Activity {
                             && isAllowedAssetUrl(url)) {
                         assetUrl = url;
                         apkSize = asset.optLong("size", 0);
+                        assetDigest = asset.optString("digest", "");
                     }
                 }
             }
             if (assetUrl.length() == 0) throw new NoApkAssetException("missing CarbonBoard.apk");
             updateDownloadUrl = assetUrl;
+            updateExpectedSha256 = normalizeSha256Digest(assetDigest);
             JSONObject out = new JSONObject();
             String currentVersion = currentVersionName();
             out.put("ok", true);
@@ -816,9 +874,11 @@ public class MainActivity extends Activity {
             out.put("tagName", tag == null ? "" : tag.trim());
             out.put("hasUpdate", compareVersions(latestVersion, currentVersion) > 0);
             out.put("apkSize", Math.max(0L, apkSize));
+            out.put("apkSha256", updateExpectedSha256);
             out.put("htmlUrl", htmlUrl);
             out.put("notes", notes == null ? "" : notes);
             out.put("publishedAt", publishedAt == null ? "" : publishedAt);
+            appendDownloadedState(out, latestVersion);
             return out.toString();
         } finally {
             if (conn != null) conn.disconnect();
@@ -857,6 +917,7 @@ public class MainActivity extends Activity {
             String latestVersion = normalizeVersion(tag);
             if (latestVersion.length() == 0) throw new Exception("missing release tag");
             updateDownloadUrl = UPDATE_APK_URL;
+            updateExpectedSha256 = "";
             JSONObject out = new JSONObject();
             String currentVersion = currentVersionName();
             out.put("ok", true);
@@ -865,9 +926,11 @@ public class MainActivity extends Activity {
             out.put("tagName", tag);
             out.put("hasUpdate", compareVersions(latestVersion, currentVersion) > 0);
             out.put("apkSize", 0);
+            out.put("apkSha256", "");
             out.put("htmlUrl", UPDATE_RELEASE_URL);
             out.put("notes", "");
             out.put("publishedAt", "");
+            appendDownloadedState(out, latestVersion);
             return out.toString();
         } finally {
             if (conn != null) conn.disconnect();
@@ -939,26 +1002,14 @@ public class MainActivity extends Activity {
                 if (done < 1024 || !isZipApk(part)) {
                     return updateError("invalid_apk", "下载的安装包校验失败，请重试");
                 }
-                PackageInfo archive;
-                try {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        archive = getPackageManager().getPackageArchiveInfo(
-                                part.getAbsolutePath(), PackageManager.PackageInfoFlags.of(0));
-                    } else {
-                        archive = getPackageManager().getPackageArchiveInfo(part.getAbsolutePath(), 0);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "parse update apk failed", e);
-                    archive = null;
+                String expectedSha = updateExpectedSha256;
+                if (expectedSha != null && expectedSha.length() > 0
+                        && !expectedSha.equalsIgnoreCase(fileSha256(part))) {
+                    return updateError("invalid_apk", "下载的安装包哈希校验失败，请重试");
                 }
-                if (archive == null || archive.packageName == null
-                        || !getPackageName().equals(archive.packageName)) {
+                PackageInfo archive = inspectUpdateArchive(part);
+                if (archive == null) {
                     return updateError("invalid_apk", "下载的安装包校验失败，请重试");
-                }
-                long archiveCode = Build.VERSION.SDK_INT >= 28
-                        ? archive.getLongVersionCode() : archive.versionCode;
-                if (archiveCode <= currentVersionCode()) {
-                    return updateError("invalid_apk", "下载的安装包版本无效，请重试");
                 }
                 if (dest.exists() && !dest.delete()) {
                     return updateError("storage", "无法替换旧的安装包，请重试");
@@ -991,6 +1042,150 @@ public class MainActivity extends Activity {
 
     private File updateApkFile() {
         return new File(new File(getFilesDir(), "updates"), UpdateApkProvider.APK_NAME);
+    }
+
+    private void appendDownloadedState(JSONObject out, String latestVersion) throws Exception {
+        File dest = updateApkFile();
+        PackageInfo info = inspectUpdateArchive(dest);
+        if (info != null) {
+            String downloadedVersion = normalizeVersion(info.versionName);
+            if (downloadedVersion.length() > 0
+                    && compareVersions(downloadedVersion, latestVersion) == 0) {
+                out.put("downloaded", true);
+                out.put("downloadedVersion", downloadedVersion);
+                out.put("downloadedSize", dest.length());
+                return;
+            }
+        }
+        out.put("downloaded", false);
+    }
+
+    private String normalizeSha256Digest(String digest) {
+        if (digest == null) return "";
+        String d = digest.trim();
+        if (d.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
+            d = d.substring("sha256:".length()).trim();
+        }
+        if (d.length() != 64) return "";
+        for (int i = 0; i < d.length(); i++) {
+            char c = d.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return "";
+        }
+        return d.toLowerCase(Locale.ROOT);
+    }
+
+    private PackageInfo inspectUpdateArchive(File apk) {
+        if (apk == null || !apk.exists() || apk.length() < 1024 || !isZipApk(apk)) return null;
+        PackageInfo archive;
+        try {
+            PackageManager pm = getPackageManager();
+            if (Build.VERSION.SDK_INT >= 33) {
+                archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES));
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
+                        PackageManager.GET_SIGNING_CERTIFICATES);
+            } else {
+                archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(),
+                        PackageManager.GET_SIGNATURES);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "parse update apk failed", e);
+            return null;
+        }
+        if (archive == null || archive.packageName == null
+                || !getPackageName().equals(archive.packageName)) {
+            return null;
+        }
+        long archiveCode = Build.VERSION.SDK_INT >= 28
+                ? archive.getLongVersionCode() : archive.versionCode;
+        if (archiveCode <= currentVersionCode()) return null;
+        if (!hasSameUpdateSigner(archive)) return null;
+        return archive;
+    }
+
+    private PackageInfo currentPackageInfoForSigning() throws Exception {
+        PackageManager pm = getPackageManager();
+        if (Build.VERSION.SDK_INT >= 33) {
+            return pm.getPackageInfo(getPackageName(),
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES));
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            return pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+        }
+        return pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+    }
+
+    private boolean hasSameUpdateSigner(PackageInfo archive) {
+        try {
+            List<String> incoming = signerDigests(archive);
+            List<String> current = signerDigests(currentPackageInfoForSigning());
+            if (incoming.isEmpty() || current.isEmpty()) return false;
+            for (String digest : incoming) {
+                if (current.contains(digest)) return true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "compare update signer failed: " + e);
+        }
+        return false;
+    }
+
+    private static List<String> signerDigests(PackageInfo info) {
+        if (info == null) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        Signature[] signatures = null;
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                SigningInfo signingInfo = info.signingInfo;
+                if (signingInfo != null) {
+                    signatures = signingInfo.hasMultipleSigners()
+                            ? signingInfo.getApkContentsSigners()
+                            : signingInfo.getSigningCertificateHistory();
+                }
+            } catch (Exception e) {
+                signatures = null;
+            }
+        }
+        if ((signatures == null || signatures.length == 0) && info.signatures != null) {
+            signatures = info.signatures;
+        }
+        if (signatures == null) return out;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature sig : signatures) {
+                if (sig == null) continue;
+                md.reset();
+                byte[] digest = md.digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+                }
+                out.add(sb.toString());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "hash signer failed: " + e);
+        }
+        return out;
+    }
+
+    private static String fileSha256(File file) {
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        } finally {
+            closeQuietly(in);
+        }
     }
 
     private static boolean isAllowedAssetUrl(String url) {
@@ -1054,7 +1249,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.w(TAG, "read current version failed", e);
         }
-        return "1.0.18";
+        return BuildConfig.VERSION_NAME;
     }
 
     private static String normalizeVersion(String tag) {
@@ -1192,11 +1387,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 只信任随 APK 打包的官网 CA，并保留系统默认的主机名校验。
+     * 官网 ALB 按 SNI 下发证书：SNI 为 IP 时返回 SAN=117.72.210.134 的证书；未带 SNI 时返回
+     * 同一内置 CA 签发、SAN=default.domain 的默认证书。这里主动为 IP 字面量补 SNI，并仅在
+     * 证书链已通过内置 CA 校验的前提下，把 default.domain 作为 ALB 默认证书的受控回退。
+     * GitHub 更新连接不经过这里，继续使用系统默认 CA 与 CT 校验。
+     */
     private void applyTrust(HttpURLConnection conn) throws Exception {
         if (conn instanceof HttpsURLConnection) {
             HttpsURLConnection h = (HttpsURLConnection) conn;
-            h.setSSLSocketFactory(getTrustAllFactory());
-            h.setHostnameVerifier(trustAllHosts);
+            h.setSSLSocketFactory(getOfficialSocketFactory());
+            h.setHostnameVerifier(new HostnameVerifier() {
+                @Override
+                public boolean verify(String hostname, SSLSession session) {
+                    HostnameVerifier standard = HttpsURLConnection.getDefaultHostnameVerifier();
+                    if (standard.verify(OFFICIAL_HOST, session)) return true;
+                    return standard.verify(OFFICIAL_ALB_FALLBACK_HOST, session);
+                }
+            });
         }
     }
 
@@ -1342,41 +1551,84 @@ public class MainActivity extends Activity {
         }
     }
 
-    private SSLSocketFactory getTrustAllFactory() throws Exception {
-        if (trustAllFactory == null) {
+    private SSLSocketFactory getOfficialSocketFactory() throws Exception {
+        if (officialSocketFactory == null) {
             synchronized (this) {
-                if (trustAllFactory == null) {
+                if (officialSocketFactory == null) {
+                    CertificateFactory cf = CertificateFactory.getInstance("X.509");
+                    Certificate ca;
+                    InputStream in = getResources().openRawResource(R.raw.official_ca);
+                    try {
+                        ca = cf.generateCertificate(in);
+                    } finally {
+                        closeQuietly(in);
+                    }
+                    KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+                    ks.load(null, null);
+                    ks.setCertificateEntry("official_ca", ca);
+                    TrustManagerFactory tmf = TrustManagerFactory.getInstance(
+                            TrustManagerFactory.getDefaultAlgorithm());
+                    tmf.init(ks);
                     SSLContext sc = SSLContext.getInstance("TLS");
-                    sc.init(null, new TrustManager[]{new X509TrustManager() {
-                        @Override
-                        public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                        }
-
-                        @Override
-                        public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                        }
-
-                        @Override
-                        public X509Certificate[] getAcceptedIssuers() {
-                            return new X509Certificate[0];
-                        }
-                    }}, new SecureRandom());
-                    trustAllFactory = sc.getSocketFactory();
+                    sc.init(null, tmf.getTrustManagers(), null);
+                    officialSocketFactory = new SniSocketFactory(sc.getSocketFactory(), OFFICIAL_HOST);
                 }
             }
         }
-        return trustAllFactory;
+        return officialSocketFactory;
+    }
+
+    /**
+     * 标准 HttpsURLConnection 不会给 IP 字面量发送 SNI，而官网 ALB 依赖 SNI 选择 IP 证书。
+     * 该包装器在握手前显式设置 SNI；主机名与证书链仍由系统默认逻辑校验。
+     */
+    private static final class SniSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+        private final String serverName;
+
+        SniSocketFactory(SSLSocketFactory delegate, String serverName) {
+            this.delegate = delegate;
+            this.serverName = serverName;
+        }
+
+        private SSLSocket configure(SSLSocket socket) {
+            SSLParameters params = socket.getSSLParameters();
+            try {
+                params.setServerNames(Collections.singletonList(new SNIHostName(serverName)));
+            } catch (IllegalArgumentException e) {
+                // 不降级校验：若平台拒绝该 SNI，后续仍按默认证书与主机名校验处理。
+            }
+            socket.setSSLParameters(params);
+            return socket;
+        }
+
+        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+        @Override public Socket createSocket() throws IOException {
+            return configure((SSLSocket) delegate.createSocket());
+        }
+        @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            return configure((SSLSocket) delegate.createSocket(s, host, port, autoClose));
+        }
+        @Override public Socket createSocket(String host, int port) throws IOException {
+            return configure((SSLSocket) delegate.createSocket(host, port));
+        }
+        @Override public Socket createSocket(String host, int port, java.net.InetAddress localHost, int localPort) throws IOException {
+            return configure((SSLSocket) delegate.createSocket(host, port, localHost, localPort));
+        }
+        @Override public Socket createSocket(java.net.InetAddress host, int port) throws IOException {
+            return configure((SSLSocket) delegate.createSocket(host, port));
+        }
+        @Override public Socket createSocket(java.net.InetAddress address, int port, java.net.InetAddress localAddress, int localPort) throws IOException {
+            return configure((SSLSocket) delegate.createSocket(address, port, localAddress, localPort));
+        }
     }
 
     private String fetchImage(String path) throws Exception {
         if (path == null || !AVATAR_PATH.matcher(path).matches()) return "";
         URL url = new URL(BASE + path);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        if (conn instanceof HttpsURLConnection) {
-            HttpsURLConnection h = (HttpsURLConnection) conn;
-            h.setSSLSocketFactory(getTrustAllFactory());
-            h.setHostnameVerifier(trustAllHosts);
-        }
+        applyTrust(conn);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
         conn.setInstanceFollowRedirects(false);
@@ -1422,11 +1674,7 @@ public class MainActivity extends Activity {
         }
         URL url = new URL(BASE + path);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        if (conn instanceof HttpsURLConnection) {
-            HttpsURLConnection h = (HttpsURLConnection) conn;
-            h.setSSLSocketFactory(getTrustAllFactory());
-            h.setHostnameVerifier(trustAllHosts);
-        }
+        applyTrust(conn);
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(25000);
         conn.setInstanceFollowRedirects(false);

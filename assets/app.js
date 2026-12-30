@@ -155,7 +155,13 @@
   };
 
   /* ---------------- settings / i18n / theme ---------------- */
-  var APP_VERSION = '1.0.18';
+  var APP_VERSION = 'dev';
+  try {
+    if (window.Native && typeof window.Native.appVersion === 'function') {
+      var nativeAppVersion = String(window.Native.appVersion() || '').replace(/^v/i, '');
+      if (nativeAppVersion) APP_VERSION = nativeAppVersion;
+    }
+  } catch (e) { /* 浏览器预览时没有 Native，保持 dev */ }
   var SETTINGS_KEY = 'cl_settings_v1';
 
   function readSettings() {
@@ -4536,10 +4542,16 @@
     errorCode: '',
     errorMessage: '',
     retryAction: 'check',
-    autoChecked: false
+    autoChecked: false,
+    skipped: false
   };
+  var UPDATE_SKIPPED_KEY = 'cl_skipped_update_v1';
   var updateSeq = 0;
   var updatePending = {};
+
+  function getSkippedUpdateVersion() {
+    try { return String(localStorage.getItem(UPDATE_SKIPPED_KEY) || ''); } catch (e) { return ''; }
+  }
 
   function hasUpdateBridge() {
     return typeof window.Native !== 'undefined' && window.Native &&
@@ -4754,6 +4766,8 @@
       '<p class="update-sheet-status" id="updateSheetStatus"></p>' +
       '<div class="sheet-actions">' +
         '<button type="button" class="btn primary block" id="updateSheetPrimary" data-setting="action" data-value="' + updateButtonValue() + '">' + esc(updateSheetButtonText()) + '</button>' +
+        '<button type="button" class="btn ghost block" data-setting="action" data-value="open-update-page">在 GitHub 查看</button>' +
+        '<button type="button" class="btn ghost block" data-setting="action" data-value="skip-update">跳过此版本</button>' +
         '<button type="button" class="btn ghost block" data-act="close">稍后再说</button>' +
       '</div>' +
       '<p class="settings-note">将从 GitHub Releases 下载 APK，下载完成后由系统安装器确认安装；首次可能需要允许本应用安装未知应用。</p>';
@@ -4861,13 +4875,28 @@
         notes: res.notes || '',
         publishedAt: res.publishedAt || ''
       };
-      if (updateState.info.hasUpdate) {
+      var skipped = getSkippedUpdateVersion() === latestVersion;
+      updateState.skipped = skipped;
+      var downloadedVersion = String(res.downloadedVersion || '').replace(/^v/i, '');
+      var hasDownloaded = !!res.downloaded && downloadedVersion === latestVersion;
+      if (updateState.info.hasUpdate && hasDownloaded) {
+        updateState.status = 'ready';
+        updateState.progress = 100;
+        updateState.retryAction = 'install';
+        paintUpdateUI();
+        if (showFeedback) {
+          renderUpdateSheet();
+        } else if (!skipped) {
+          var shReady = $('sheet');
+          if (!shReady || shReady.hidden) renderUpdateSheet();
+        }
+      } else if (updateState.info.hasUpdate) {
         updateState.status = 'available';
         paintUpdateUI();
         if (showFeedback) {
           renderUpdateSheet();
           toast('发现新版本 v' + latestVersion);
-        } else {
+        } else if (!skipped) {
           var sh = $('sheet');
           if (!sh || sh.hidden) renderUpdateSheet();
         }
@@ -4964,7 +4993,7 @@
       updateState.status = 'error';
       updateState.errorCode = code;
       updateState.errorMessage = (res && res.message) ? res.message : '';
-      updateState.retryAction = 'install';
+      updateState.retryAction = (code === 'invalid_apk' || code === 'no_file' || code === 'storage') ? 'download' : 'install';
       paintUpdateUI();
       toast(updateErrorText(), true);
     }).catch(function (err) {
@@ -4972,10 +5001,29 @@
       updateState.status = 'error';
       updateState.errorCode = e.code || 'install_failed';
       updateState.errorMessage = e.message || '';
-      updateState.retryAction = 'install';
+      updateState.retryAction = (e.code === 'invalid_apk' || e.code === 'no_file' || e.code === 'storage') ? 'download' : 'install';
       paintUpdateUI();
       toast(updateErrorText(), true);
     });
+  }
+
+  function skipCurrentUpdate() {
+    var info = updateState.info;
+    if (!info || !info.hasUpdate) return;
+    var version = info.latestVersion || '';
+    try { if (version) localStorage.setItem(UPDATE_SKIPPED_KEY, version); } catch (e) { /* ignore */ }
+    updateState.skipped = true;
+    closeSheet();
+    toast('已跳过此版本');
+  }
+
+  function openUpdatePage() {
+    var url = (updateState.info && updateState.info.htmlUrl) || 'https://github.com/weiherty/carbon-board/releases/latest';
+    if (window.Native && typeof window.Native.openUrl === 'function') {
+      window.Native.openUrl(url);
+      return;
+    }
+    try { window.open(url, '_blank'); } catch (e) { /* ignore */ }
   }
 
   function runUpdateAction(val) {
@@ -4983,6 +5031,8 @@
     if (val === 'check-update') { checkForUpdate(true); return; }
     if (val === 'download-update') { startDownloadUpdate(); return; }
     if (val === 'install-update') { installDownloadedUpdate(); return; }
+    if (val === 'open-update-page') { openUpdatePage(); return; }
+    if (val === 'skip-update') { skipCurrentUpdate(); return; }
   }
 
   function openSettingsSheet() {
@@ -5098,7 +5148,8 @@
       if (val === 'submit') { openSubmitSheet(); return; }
       if (val === 'logout') { handleLogout(); return; }
       if (val === 'clear-cache') { clearLocalCache(); toast('缓存已清空，登录状态保留'); return; }
-      if (val === 'show-update' || val === 'check-update' || val === 'download-update' || val === 'install-update') {
+      if (val === 'show-update' || val === 'check-update' || val === 'download-update' || val === 'install-update'
+          || val === 'open-update-page' || val === 'skip-update') {
         runUpdateAction(val);
         return;
       }

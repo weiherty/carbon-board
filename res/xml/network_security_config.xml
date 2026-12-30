@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
     <!--
         Android 17（targetSdk 37）默认启用证书透明度（CT）校验。
-        官网使用内部 CA 签发的证书，未进入公共 CT 日志；
-        这里仅对官网地址关闭 CT，GitHub Releases 下载仍保持默认 CT 校验。
+        官网证书由内部 CA（alb-outbound-gateway CA）签发，未进入公共 CT 日志；
+        这里只信任随 APK 打包的官网 CA，并仅对官网地址关闭 CT，GitHub 下载继续使用系统默认 CA 与 CT 校验。
     -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">117.72.210.134</domain>
+        <trust-anchors>
+            <certificates src="@raw/official_ca" />
+        </trust-anchors>
         <certificateTransparency enabled="false" />
     </domain-config>
 </network-security-config>

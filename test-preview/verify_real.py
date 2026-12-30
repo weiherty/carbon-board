@@ -7,6 +7,15 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets", "index.html")
+
+def read_version_name():
+    with open(os.path.join(ROOT, "version.properties"), encoding="utf-8") as f:
+        for line in f:
+            if line.strip().startswith("VERSION_NAME="):
+                return line.strip().split("=", 1)[1]
+    raise RuntimeError("VERSION_NAME missing in version.properties")
+
+APP_VERSION = read_version_name()
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHOTS = os.path.join(HERE, "shots")
 FIXTURE = json.load(open(os.path.join(HERE, "real_fixture.json"), encoding="utf-8"))
@@ -74,8 +83,9 @@ def build_real_mock(user_name):
   var fileStore = {};
   var updateStore = {};
   window.__MOCK_UPDATE_CALLS__ = {check: 0, download: 0, install: 0};
+  window.__MOCK_APP_VERSION__ = %s;
   window.__MOCK_UPDATE_RESULT__ = {
-    ok: true, currentVersion: '1.0.18', latestVersion: '1.0.18', tagName: 'v1.0.18',
+    ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: window.__MOCK_APP_VERSION__, tagName: 'v' + window.__MOCK_APP_VERSION__,
     hasUpdate: false, apkSize: 0, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
     notes: '', publishedAt: ''
   };
@@ -420,6 +430,7 @@ def build_real_mock(user_name):
       mockCompleteUpload(id, 'paste', call);
     },
     clearSession: function(){ USER = null; },
+    appVersion: function(){ return window.__MOCK_APP_VERSION__; },
     openUrl: function(u){ window.__MOCK_OPEN_URLS__.push(u); console.log('openUrl ' + u); },
     setThemeMode: function(mode){ window.__MOCK_THEME__ = mode; },
     checkUpdate: function(id) {
@@ -442,7 +453,7 @@ def build_real_mock(user_name):
       var idx = 0;
       function tick() {
         if (idx >= steps.length) {
-          updateStore[id] = JSON.stringify({ok: true, size: 648699, version: '1.0.19'});
+          updateStore[id] = JSON.stringify({ok: true, size: 648699, version: window.__MOCK_APP_VERSION__});
           if (window.__nativeUpdateDone) window.__nativeUpdateDone(id);
           return;
         }
@@ -467,7 +478,7 @@ def build_real_mock(user_name):
   window.__MOCK__ = true;
   window.__MOCK_USER__ = USER;
 })();
-""" % (json.dumps(FIXTURE, ensure_ascii=False), json.dumps(MRV2, ensure_ascii=False), json.dumps(TANKSV2, ensure_ascii=False), json.dumps(CARBON_DISPLAY, ensure_ascii=False), json.dumps(CARBON_TIMING, ensure_ascii=False), json.dumps(CARBON_SPEED, ensure_ascii=False), json.dumps(CAREER, ensure_ascii=False), json.dumps(FORTNIGHT, ensure_ascii=False), json.dumps(FORTNIGHT["decision_times"], ensure_ascii=False), json.dumps(TANK_HISTORY_PLAN, ensure_ascii=False), json.dumps({"id": 409, "name": user_name} if user_name else None, ensure_ascii=False), json.dumps(quota, ensure_ascii=False), json.dumps(AVATAR_FIX, ensure_ascii=False))
+""" % (json.dumps(FIXTURE, ensure_ascii=False), json.dumps(MRV2, ensure_ascii=False), json.dumps(TANKSV2, ensure_ascii=False), json.dumps(CARBON_DISPLAY, ensure_ascii=False), json.dumps(CARBON_TIMING, ensure_ascii=False), json.dumps(CARBON_SPEED, ensure_ascii=False), json.dumps(CAREER, ensure_ascii=False), json.dumps(FORTNIGHT, ensure_ascii=False), json.dumps(FORTNIGHT["decision_times"], ensure_ascii=False), json.dumps(TANK_HISTORY_PLAN, ensure_ascii=False), json.dumps({"id": 409, "name": user_name} if user_name else None, ensure_ascii=False), json.dumps(quota, ensure_ascii=False), json.dumps(AVATAR_FIX, ensure_ascii=False), json.dumps(APP_VERSION, ensure_ascii=False))
     return mock_js
 
 
@@ -1581,7 +1592,7 @@ def run_ui_settings_test(browser, url):
     sheet_text = page.locator('#sheet').inner_text()
     check(page.locator('#sheet').get_attribute('data-sheet-kind') == 'settings' and '设置' in sheet_text, "点击设置按钮打开设置面板")
     check(page.locator('#themeOptions .set-opt.active').inner_text() == '跟随系统' and page.locator('#langOptions .set-opt.active').inner_text() == '跟随系统', "默认主题和语言均为跟随系统")
-    check('CarbonBoard v1.0.18' in sheet_text and '117.72.210.134' in sheet_text and '非官方客户端' in sheet_text, "关于区域显示版本、数据来源与客户端类型")
+    check(('CarbonBoard v' + APP_VERSION) in sheet_text and '117.72.210.134' in sheet_text and '非官方客户端' in sheet_text, "关于区域显示版本、数据来源与客户端类型")
     check('豆包奶豆' in sheet_text and page.locator('#sheet [data-value="switch-account"]').count() == 1 and page.locator('#sheet [data-value="logout"]').count() == 1, "账号区域显示当前账号与切换/退出入口")
     check('隐私与数据说明' in sheet_text and '恢复默认设置' in sheet_text and page.locator('#sheet [data-value="open-site"]').count() == 1, "设置面板包含隐私说明、官网入口与恢复默认设置")
     page.screenshot(path=os.path.join(SHOTS, "settings_01_dark_zh.png"))
@@ -3479,7 +3490,7 @@ def run_ui_app_update_test(browser, url):
     page.click('#settingsBtn')
     page.wait_for_timeout(150)
     row_text = page.locator('#sheet .update-row').inner_text()
-    check('GitHub 更新' in row_text and '已是最新版本 v1.0.18' in row_text and page.locator('#settingsUpdateBtn').inner_text() == '检查更新',
+    check('GitHub 更新' in row_text and ('已是最新版本 v' + APP_VERSION) in row_text and page.locator('#settingsUpdateBtn').inner_text() == '检查更新',
           "设置面板关于区域显示 GitHub 更新状态与当前版本", row_text)
     page.click('#settingsUpdateBtn')
     page.wait_for_timeout(100)
@@ -3492,9 +3503,9 @@ def run_ui_app_update_test(browser, url):
 
     page.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: '1.0.18', latestVersion: '1.0.19', tagName: 'v1.0.19',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
         hasUpdate: true, apkSize: 2097152,
-        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.19',
+        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
         notes: '• 支持 Android 17（API 37）\\n• 新增 GitHub Release 应用内更新与安装',
         publishedAt: '2026-12-30T00:00:00Z'
       };
@@ -3504,7 +3515,7 @@ def run_ui_app_update_test(browser, url):
     page.wait_for_selector('#sheet[data-sheet-kind="update"] .update-versions', timeout=3000)
     page.wait_for_timeout(80)
     sheet_text = page.locator('#sheetContent').inner_text()
-    check('发现新版本' in sheet_text and 'v1.0.18' in sheet_text and 'v1.0.19' in sheet_text
+    check('发现新版本' in sheet_text and ('v' + APP_VERSION) in sheet_text and 'v1.0.20' in sheet_text
           and '支持 Android 17（API 37）' in sheet_text and '2.0 MB' in sheet_text
           and page.locator('#updateSheetPrimary').inner_text() == '下载并安装',
           "发现新版本后弹出更新说明面板", sheet_text[:320])
@@ -3514,7 +3525,7 @@ def run_ui_app_update_test(browser, url):
     page.wait_for_timeout(80)
     page.click('#settingsBtn')
     page.wait_for_timeout(100)
-    check('发现新版本 v1.0.19' in page.locator('#sheet .update-row').inner_text()
+    check('发现新版本 v1.0.20' in page.locator('#sheet .update-row').inner_text()
           and page.locator('#settingsUpdateBtn').inner_text() == '查看更新',
           "关闭更新弹层后设置页显示发现新版本与查看更新入口", page.locator('#sheet .update-row').inner_text())
     page.click('#settingsUpdateBtn')
@@ -3560,7 +3571,7 @@ def run_ui_app_update_test(browser, url):
       Object.assign(window.__app.updateState, {status: 'idle', info: null, progress: -1, errorCode: '', errorMessage: '', retryAction: 'check'});
       window.__app.openSettingsSheet();
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: '1.0.18', latestVersion: '1.0.20', tagName: 'v1.0.20',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.21', tagName: 'v1.0.21',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: '修复问题', publishedAt: ''
       };
@@ -3600,7 +3611,7 @@ def run_ui_app_update_test(browser, url):
           and '检查更新失败' in page.locator('#sheet .update-row').inner_text()
           and page.locator('#settingsUpdateBtn').inner_text() == '重试',
           "检查更新失败时显示错误与重试按钮", page.locator('#sheet .update-row').inner_text())
-    page.evaluate("""window.__MOCK_UPDATE_RESULT__ = {ok: true, currentVersion: '1.0.18', latestVersion: '1.0.18', tagName: 'v1.0.18', hasUpdate: false, apkSize: 0, htmlUrl: '', notes: '', publishedAt: ''};""")
+    page.evaluate("""window.__MOCK_UPDATE_RESULT__ = {ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: window.__MOCK_APP_VERSION__, tagName: 'v' + window.__MOCK_APP_VERSION__, hasUpdate: false, apkSize: 0, htmlUrl: '', notes: '', publishedAt: ''};""")
     page.click('#settingsUpdateBtn')
     page.wait_for_timeout(100)
     check(page.evaluate("window.__app.updateState.status") == "latest"
@@ -3620,7 +3631,7 @@ def run_ui_app_update_test(browser, url):
     p_en.wait_for_timeout(850)
     p_en.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: '1.0.18', latestVersion: '1.0.19', tagName: 'v1.0.19',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: 'Android 17 support and in-app updates', publishedAt: '2026-12-30T00:00:00Z'
       };
@@ -3633,7 +3644,7 @@ def run_ui_app_update_test(browser, url):
     en_text = p_en.locator('#sheetContent').inner_text()
     check('New Version Available' in en_text and 'Current version' in en_text and 'Latest version' in en_text
           and "What's New" in en_text and p_en.locator('#updateSheetPrimary').inner_text() == 'Download & Install'
-          and 'New version v1.0.19 · 2.0 MB' in p_en.locator('#updateSheetStatus').inner_text(),
+          and 'New version v1.0.20 · 2.0 MB' in p_en.locator('#updateSheetStatus').inner_text(),
           "英文更新面板、版本标签、更新内容与按钮翻译正确", en_text[:320])
     p_en.screenshot(path=os.path.join(SHOTS, "update_05_en.png"))
     check(not errs_en, "英文更新流程无 JS 报错", errs_en)
@@ -3650,7 +3661,7 @@ def run_ui_app_update_test(browser, url):
     p_tw.wait_for_timeout(850)
     p_tw.evaluate("""() => {
       window.__MOCK_UPDATE_RESULT__ = {
-        ok: true, currentVersion: '1.0.18', latestVersion: '1.0.19', tagName: 'v1.0.19',
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
         hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/latest',
         notes: '• 支援 Android 17（API 37）\\n• 新增 GitHub Release 應用內更新與安裝流程，並在設定頁顯示目前版本與最新版本',
         publishedAt: '2026-12-30T00:00:00Z'
@@ -3690,6 +3701,191 @@ def run_ui_app_update_test(browser, url):
     ctx_tw.close()
 
 
+def run_ui_update_extras_test(browser, url):
+    print("== N2. 更新增强、跳过版本与横屏适配 ==")
+    # ---- 1. 跳过此版本 + GitHub 链接 ----
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                              locale="zh-CN", color_scheme="dark")
+    ctx.add_init_script(build_real_mock("豆包奶豆"))
+    ctx.add_init_script("""
+      window.__MOCK_UPDATE_RESULT__ = {
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        hasUpdate: true, apkSize: 2097152,
+        htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        notes: '修复返回键与证书校验', publishedAt: '2026-12-30T00:00:00Z'
+      };
+    """)
+    page = ctx.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(url)
+    page.wait_for_timeout(850)
+    check(page.evaluate("window.__app.updateState.status") == "available"
+          and page.locator('#sheet').is_visible()
+          and page.locator('#sheet [data-value="open-update-page"]').inner_text() == '在 GitHub 查看'
+          and page.locator('#sheet [data-value="skip-update"]').inner_text() == '跳过此版本',
+          "自动检查有新版本时显示 GitHub 查看与跳过此版本按钮")
+    page.locator('#sheet [data-value="skip-update"]').click()
+    page.wait_for_timeout(100)
+    check(page.locator('#sheet').is_hidden()
+          and page.locator('#toast').inner_text() == '已跳过此版本'
+          and page.evaluate("localStorage.getItem('cl_skipped_update_v1')") == '1.0.20',
+          "跳过此版本会关闭弹层、提示并持久化版本号",
+          page.locator('#toast').inner_text())
+    page.reload()
+    page.wait_for_timeout(850)
+    check(page.evaluate("window.__MOCK_UPDATE_CALLS__.check") == 1
+          and page.evaluate("window.__app.updateState.status") == "available"
+          and page.evaluate("window.__app.updateState.skipped") is True
+          and page.locator('#sheet').is_hidden(),
+          "重启后自动检查仍识别已跳过版本且不再自动弹窗",
+          page.evaluate("[window.__MOCK_UPDATE_CALLS__, window.__app.updateState.status]"))
+    page.click('#settingsBtn')
+    page.wait_for_timeout(120)
+    page.click('#settingsUpdateBtn')
+    page.wait_for_selector('#sheet[data-sheet-kind="update"]', timeout=3000)
+    page.wait_for_timeout(80)
+    page.locator('#sheet [data-value="open-update-page"]').click()
+    page.wait_for_timeout(60)
+    check(any('releases/tag/v1.0.20' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
+          "在 GitHub 查看会调用原生 openUrl 打开 Release 页面",
+          page.evaluate("window.__MOCK_OPEN_URLS__"))
+    page.locator('#sheet .sheet-close').click()
+    page.wait_for_timeout(60)
+    check(not errs, "跳过版本与 GitHub 链接流程无 JS 报错", errs)
+    ctx.close()
+
+    # ---- 2. 已下载 APK 恢复：直接安装，不重复下载 ----
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                              locale="zh-CN", color_scheme="dark")
+    ctx.add_init_script(build_real_mock("豆包奶豆"))
+    ctx.add_init_script("""
+      window.__MOCK_UPDATE_RESULT__ = {
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        hasUpdate: true, apkSize: 2097152, downloaded: true, downloadedVersion: '1.0.20',
+        downloadedSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        notes: '已下载完成', publishedAt: '2026-12-30T00:00:00Z'
+      };
+      window.__MOCK_INSTALL_RESULT__ = {ok: true, installer: true};
+    """)
+    page = ctx.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(url)
+    page.wait_for_timeout(850)
+    check(page.evaluate("window.__app.updateState.status") == "ready"
+          and page.evaluate("window.__app.updateState.progress") == 100
+          and page.evaluate("window.__app.updateState.retryAction") == "install"
+          and page.locator('#sheet').is_visible()
+          and page.locator('#updateSheetPrimary').inner_text() == '安装更新',
+          "启动检查发现已下载新版 APK 时直接进入可安装状态",
+          page.evaluate("[window.__app.updateState.status, window.__app.updateState.progress]"))
+    page.click('#updateSheetPrimary')
+    page.wait_for_timeout(160)
+    calls = page.evaluate("window.__MOCK_UPDATE_CALLS__")
+    check(calls["download"] == 0 and calls["install"] == 1
+          and page.evaluate("window.__app.updateState.status") == "install_prompted",
+          "已下载 APK 点击安装只调起安装器，不重复下载", calls)
+    check(not errs, "已下载恢复流程无 JS 报错", errs)
+    ctx.close()
+
+    # ---- 3. 安装包校验失败 -> 重试改为重新下载 ----
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                              locale="zh-CN", color_scheme="dark")
+    ctx.add_init_script(build_real_mock("豆包奶豆"))
+    page = ctx.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(url)
+    page.wait_for_timeout(850)
+    page.evaluate("""() => {
+      window.__MOCK_UPDATE_RESULT__ = {
+        ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+        hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+        notes: '校验测试', publishedAt: ''
+      };
+      window.__MOCK_INSTALL_RESULT__ = {ok: false, code: 'invalid_apk', message: '安装包校验失败'};
+    }""")
+    page.click('#settingsBtn')
+    page.wait_for_timeout(120)
+    page.click('#settingsUpdateBtn')
+    page.wait_for_selector('#sheet[data-sheet-kind="update"] #updateSheetPrimary', timeout=3000)
+    page.wait_for_timeout(60)
+    page.click('#updateSheetPrimary')
+    page.wait_for_timeout(500)
+    check(page.evaluate("window.__app.updateState.status") == "error"
+          and page.evaluate("window.__app.updateState.errorCode") == "invalid_apk"
+          and page.evaluate("window.__app.updateState.retryAction") == "download"
+          and page.locator('#updateSheetPrimary').inner_text() == '重试'
+          and '校验失败' in page.locator('#updateSheetStatus').inner_text(),
+          "安装包校验失败时提示错误且重试动作回退为重新下载",
+          page.evaluate("[window.__app.updateState.errorCode, window.__app.updateState.retryAction]"))
+    page.evaluate("window.__MOCK_INSTALL_RESULT__ = {ok: true, installer: true}")
+    before = page.evaluate("window.__MOCK_UPDATE_CALLS__")
+    page.click('#updateSheetPrimary')
+    page.wait_for_timeout(550)
+    after = page.evaluate("window.__MOCK_UPDATE_CALLS__")
+    check(after["download"] == before["download"] + 1 and after["install"] == before["install"] + 1
+          and page.evaluate("window.__app.updateState.status") == "install_prompted",
+          "校验失败后点击重试会重新下载并安装", (before, after))
+    check(not errs, "校验失败重试流程无 JS 报错", errs)
+    ctx.close()
+
+    # ---- 4. 大屏横屏 / 手机横屏布局 ----
+    for label, vw, vh, is_large in [("1024x768 大屏横屏", 1024, 768, True), ("844x390 手机横屏", 844, 390, False)]:
+        ctx = browser.new_context(viewport={"width": vw, "height": vh}, locale="zh-CN", color_scheme="dark")
+        ctx.add_init_script(build_real_mock("豆包奶豆"))
+        ctx.add_init_script("""
+          window.__MOCK_UPDATE_RESULT__ = {
+            ok: true, currentVersion: window.__MOCK_APP_VERSION__, latestVersion: '1.0.20', tagName: 'v1.0.20',
+            hasUpdate: true, apkSize: 2097152, htmlUrl: 'https://github.com/weiherty/carbon-board/releases/tag/v1.0.20',
+            notes: '横屏设备布局与更新弹层测试', publishedAt: '2026-12-30T00:00:00Z'
+          };
+        """)
+        page = ctx.new_page()
+        errs = []
+        page.on("pageerror", lambda e: errs.append(str(e)))
+        page.goto(url)
+        page.wait_for_timeout(850)
+        layout = page.evaluate("""() => {
+          const s = document.getElementById('sheet');
+          const app = document.querySelector('.app');
+          const r = s.getBoundingClientRect();
+          return {
+            docOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth,
+            sheetOverflow: s.scrollWidth - s.clientWidth,
+            sheetHeight: Math.round(r.height), innerHeight: window.innerHeight,
+            sheetWidth: Math.round(r.width), appWidth: Math.round(app.getBoundingClientRect().width)
+          };
+        }""")
+        check(layout["docOverflow"] <= 1 and layout["sheetOverflow"] <= 0
+              and layout["sheetHeight"] <= layout["innerHeight"] + 1
+              and layout["sheetWidth"] <= vw,
+              f"{label} 页面与更新弹层无横向溢出、弹层不超出视口",
+              layout)
+        if is_large:
+            check(layout["appWidth"] <= 760 and layout["appWidth"] >= 700,
+                  "大屏横屏主容器宽屏化且保持可读宽度", layout["appWidth"])
+        page.locator('#sheet [data-value="open-update-page"]').scroll_into_view_if_needed()
+        page.wait_for_timeout(60)
+        btn_layout = page.evaluate("""() => {
+          const s = document.getElementById('sheet');
+          const b = document.querySelector('#sheet [data-value="open-update-page"]');
+          const sr = s.getBoundingClientRect(), br = b.getBoundingClientRect();
+          return {inside: br.left >= sr.left - 1 && br.right <= sr.right + 1 && br.top >= sr.top - 1 && br.bottom <= sr.bottom + 1,
+                  inViewport: br.top >= 0 && br.bottom <= window.innerHeight};
+        }""")
+        check(btn_layout["inside"] and btn_layout["inViewport"],
+              f"{label} 更新弹层可滚动到操作按钮且按钮完整可见", btn_layout)
+        page.locator('#sheet [data-value="open-update-page"]').click()
+        page.wait_for_timeout(60)
+        check(any('releases/tag/v1.0.20' in u for u in page.evaluate("window.__MOCK_OPEN_URLS__")),
+              f"{label} 更新弹层次要按钮可正常点击", page.evaluate("window.__MOCK_OPEN_URLS__"))
+        page.screenshot(path=os.path.join(SHOTS, "update_layout_%dx%d.png" % (vw, vh)))
+        check(not errs, f"{label} 无 JS 报错", errs)
+        ctx.close()
+
+
 def main():
     os.makedirs(SHOTS, exist_ok=True)
     with sync_playwright() as p:
@@ -3719,6 +3915,7 @@ def main():
         run_ui_narrow_test(browser, url)
         run_ui_settings_test(browser, url)
         run_ui_app_update_test(browser, url)
+        run_ui_update_extras_test(browser, url)
         run_ui_quota_test(browser, url)
         run_ui_tank_ranks_test(browser, url)
         run_ui_career_test(browser, url)
