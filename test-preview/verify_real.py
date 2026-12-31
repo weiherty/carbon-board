@@ -4077,8 +4077,14 @@ def run_ui_update_extras_test(browser, url):
               f"{label} 页面与更新弹层无横向溢出、弹层不超出视口",
               layout)
         if is_large:
-            check(layout["appWidth"] <= 760 and layout["appWidth"] >= 700,
-                  "大屏横屏主容器宽屏化且保持可读宽度", layout["appWidth"])
+            two_col = page.evaluate("""() => {
+              const l = document.querySelector('#contextBar').getBoundingClientRect();
+              const r = document.querySelector('#listHead').getBoundingClientRect();
+              const cards = [...document.querySelectorAll('#list .card')].slice(0, 2).map(c => Math.round(c.getBoundingClientRect().left));
+              return {sideBySide: r.left > l.right + 8, cardCols: cards.length === 2 && Math.abs(cards[0] - cards[1]) > 50};
+            }""")
+            check(layout["appWidth"] <= 1120 and layout["appWidth"] >= 960 and two_col["sideBySide"] and two_col["cardCols"],
+                  "大屏横屏主容器宽屏化、左右两栏且策略卡双列", (layout["appWidth"], two_col))
         page.locator('#sheet [data-value="open-update-page"]').scroll_into_view_if_needed()
         page.wait_for_timeout(60)
         btn_layout = page.evaluate("""() => {

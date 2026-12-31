@@ -820,17 +820,19 @@
       quotaBarHtml(q, label) +
     '</div>';
   }
-  function quotaPanelHtml() {
+  function quotaPanelHtml(submitLine) {
     var q = quotaInfo();
     if (!q) return '';
     var label = quotaLabelText(q);
-    return '<div class="quota-panel' + quotaTone(q) + '" data-quota-panel="1">' +
+    return '<div class="quota-panel' + (submitLine ? ' submit-quota-panel' : '') + quotaTone(q) + '" data-quota-panel="1">' +
       '<div class="quota-panel-head">' +
         '<span class="quota-label">' + ICONS.quota + label + '</span>' +
         '<span class="quota-figure"><b>' + fmtInt(q.remaining) + '</b><em>/ ' + fmtInt(q.limit) + '</em></span>' +
       '</div>' +
       quotaBarHtml(q, label) +
-      '<div class="quota-meta">三游戏共用 · 今日已用 ' + fmtInt(q.used) + ' 次 · 每天 0 点重置</div>' +
+      (submitLine
+        ? '<div class="submit-quota-line">' + esc(submitLine) + '</div>'
+        : '<div class="quota-meta">三游戏共用 · 今日已用 ' + fmtInt(q.used) + ' 次 · 每天 0 点重置</div>') +
     '</div>';
   }
 
@@ -1928,6 +1930,7 @@
 
   function enterMine() {
     state.mode = 'mine';
+    summaryOpen = false;
     resetListQuery();
     saveState();
     resetData();
@@ -1939,6 +1942,7 @@
     opts = opts || {};
     state.mode = 'public';
     state.author = String(author || '').trim();
+    summaryOpen = false;
     resetListQuery();
     saveState();
     resetData();
@@ -1998,13 +2002,13 @@
               '<div class="mode-title">我的策略 · <b data-no-i18n>' + esc(uname) + '</b></div>' +
               '<div class="mode-sub">' + (state.loading ? '正在同步三个游戏的数据…' : '已同步三个游戏的账号数据') + '</div>' +
             '</div>' +
+            quotaMainHtml() +
             '<div class="mode-actions">' +
               '<button class="mode-action" type="button" data-ctx="submit">提交</button>' +
               '<button class="mode-action ghost" type="button" data-ctx="career">主页</button>' +
               '<button class="mode-action ghost" type="button" data-ctx="account">切换</button>' +
             '</div>' +
           '</div>' +
-          quotaMainHtml() +
         '</div>';
       return;
     }
@@ -2057,20 +2061,15 @@
     el.innerHTML = html;
   }
 
+  /* 主界面不再展示 142px 游戏大图，把首屏让给策略卡（欢迎页仍保留 portal 视觉） */
+  var summaryOpen = false;
+
   function renderHero() {
     var el = $('gameHero');
     if (!el) return;
-    if (!state.mode) { el.hidden = true; el.innerHTML = ''; el.removeAttribute('data-game'); return; }
-    var g = state.tab;
-    var h = GAME_HERO[g] || GAME_HERO.carbon;
-    el.hidden = false;
-    el.setAttribute('data-game', g);
-    el.innerHTML =
-      '<div class="hero-copy">' +
-        '<span class="hero-kicker">CARBON LEAGUE</span>' +
-        '<h2>' + esc(h.title) + '<span class="slashes" aria-hidden="true"></span></h2>' +
-        '<p>' + esc(h.desc) + '</p>' +
-      '</div>';
+    el.hidden = true;
+    el.innerHTML = '';
+    el.removeAttribute('data-game');
   }
 
   function renderSummary() {
@@ -2131,9 +2130,9 @@
           var board = boardList[mb];
           var hit = bestByBoard ? bestByBoard[board.key] : null;
           bestByBoardHtml += '<div class="mr-best-cell">' +
-            '<span class="mr-best-board">' + esc(board.label) + '</span>' +
+            '<span class="mr-best-board">' + esc(board.label) + '</span> ' +
             (hit
-              ? '<span class="mr-best-line"><b' + (hit.rank <= 3 ? ' class="top"' : '') + '>#' + hit.rank + '</b><em data-no-i18n>' + esc(hit.name) + '</em></span>'
+              ? '<span class="mr-best-line"><b' + (hit.rank <= 3 ? ' class="top"' : '') + '>#' + hit.rank + '</b> <em data-no-i18n>' + esc(hit.name) + '</em></span>'
               : '<span class="mr-best-line"><b class="none">—</b></span>') +
           '</div>';
         }
@@ -2161,6 +2160,24 @@
     } else {
       scoreHtml = '<div class="sum-score">—</div><span class="sum-sub">暂无成绩</span>';
     }
+    /* 各榜最佳默认折叠成一行紧凑标签，点开再看完整网格；折叠时 DOM 仍保留完整榜单供测试与读屏访问 */
+    var boardsToggleHtml = '';
+    if (boardList && bestByBoardHtml) {
+      var miniChips = '';
+      for (var mc = 0; mc < boardList.length; mc++) {
+        var mBoard = boardList[mc];
+        var mHit = bestByBoard ? bestByBoard[mBoard.key] : null;
+        miniChips += '<span class="sum-mini"><span class="sum-mini-name">' + esc(mBoard.label) + '</span>' +
+          (mHit ? '<b>#' + mHit.rank + '</b>' : '<b class="none">—</b>') + '</span>';
+      }
+      boardsToggleHtml =
+        '<button type="button" class="sum-more" id="summaryMore" data-summary-toggle aria-expanded="' + (summaryOpen ? 'true' : 'false') + '" aria-controls="summaryBoards">' +
+          '<span class="sum-more-title" aria-hidden="true">各榜</span>' +
+          '<span class="sum-more-chips">' + miniChips + '</span>' +
+          '<span class="sum-more-caret' + (summaryOpen ? ' open' : '') + '" aria-hidden="true">' + ICONS.chev + '</span>' +
+        '</button>' +
+        '<div class="sum-more-body' + (summaryOpen ? '' : ' is-collapsed') + '" id="summaryBoards">' + bestByBoardHtml + '</div>';
+    }
     el.innerHTML =
       '<div class="summary-card">' +
         '<div class="summary-main">' +
@@ -2172,7 +2189,7 @@
             '<span class="sum-label">最高' + esc(meta.scoreLabel) + '</span>' + scoreHtml +
           '</div>' +
         '</div>' +
-        bestByBoardHtml +
+        boardsToggleHtml +
         '<div class="summary-strip">' +
           '<div class="cell"><b>' + fmtInt(list.length) + '</b><span>策略</span></div>' +
           '<div class="cell"><b>' + fmtInt(totalGames) + '</b><span>对局</span></div>' +
@@ -2655,6 +2672,14 @@
     var downloadBtn = downloadLabel
       ? '<button type="button" class="btn ghost small block detail-download-btn" data-act="download-strategy" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '" data-name="' + esc(s.name || '') + '">' + ICONS.download + '<span>' + esc(trText(downloadLabel)) + '</span></button>'
       : '';
+    var descText = (s.description || '').trim();
+    var descHtml = descText
+      ? '<div class="detail-desc" data-no-i18n>' + esc(descText) + '</div>'
+      : '';
+    var careerBtn = (s.author && !s.builtin && !s.origin)
+      ? '<button type="button" class="btn ghost small block" data-act="career" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">查看作者主页</button>'
+      : '';
+    var webBtn = '<button type="button" class="btn ghost small block" data-act="web" data-web="' + esc(s.webPath) + '">在网站上查看 ' + esc(meta.short) + ' ↗</button>';
     var html =
       '<div class="sheet-head">' +
         '<div style="min-width:0">' +
@@ -2678,7 +2703,7 @@
         '</div>' +
       '</div>' +
       '<div class="detail-tags">' + tags + '</div>' +
-      '<div class="detail-desc' + (s.description ? '' : ' empty') + '"' + (s.description ? ' data-no-i18n' : '') + '>' + (s.description ? esc(s.description) : '暂无策略说明') + '</div>' +
+      descHtml +
       '<div class="section-label">关键数据</div>' +
       '<div class="stat-grid">' + stats + '</div>' +
       '<button type="button" class="match-entry" data-act="matches" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">' +
@@ -2693,8 +2718,10 @@
       '<div class="detail-actions">' +
         downloadBtn +
         detailManageHtml(game, s) +
-        (s.author && !s.builtin && !s.origin ? '<button type="button" class="btn ghost small block" data-act="career" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">查看作者主页</button>' : '') +
-        '<button type="button" class="btn ghost small block" data-act="web" data-web="' + esc(s.webPath) + '">在网站上查看 ' + esc(meta.short) + ' ↗</button>' +
+        '<div class="detail-links' + (careerBtn ? '' : ' single') + '">' +
+          careerBtn +
+          webBtn +
+        '</div>' +
       '</div>';
     openSheet(html, game, 'detail');
     if (game === 'tanks') startTankRankStats(s);
@@ -3761,7 +3788,7 @@
       btns.push('<button type="button" class="btn ghost small block" data-act="' + mode + '" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">' + (mode === 'suspend' ? '下线' : '恢复参赛') + '</button>');
     }
     btns.push('<button type="button" class="btn danger small block" data-act="delete" data-game="' + esc(game) + '" data-id="' + esc(s.id) + '">删除</button>');
-    return '<div class="manage-row' + (btns.length === 3 ? ' cols-3' : '') + '">' + btns.join('') + '</div>';
+    return '<div class="manage-row' + (btns.length === 3 ? ' cols-3' : (btns.length === 4 ? ' cols-4' : '')) + '">' + btns.join('') + '</div>';
   }
 
   /* ---------------- 自有策略管理：删除 / 开源 / 追加评测 / 下线与恢复参赛 ---------------- */
@@ -5019,7 +5046,7 @@
         periodsHtml += '<button type="button" class="fn-period' + (p === st.period ? ' active' : '') + '" data-fn-act="period" data-value="' + esc(p) + '">' +
           esc(p) + (i === 0 ? '<small>最新</small>' : '') + '</button>';
       }
-      parts.push('<div class="fn-periods" role="group" aria-label="选择双周榜期次">' + periodsHtml + '</div>');
+      parts.push('<div class="fn-periods-wrap"><div class="fn-periods" role="group" aria-label="选择双周榜期次">' + periodsHtml + '</div></div>');
       parts.push('<div class="fn-next">下期归档 ' + esc(st.next || '—') + ' 00:00（北京时间）</div>');
     }
     if (st.loading) {
@@ -5040,7 +5067,7 @@
     var badges = '<span class="fn-chip frozen">已冻结</span>' + (estimated ? '<span class="fn-chip est">估算展示分</span>' : '');
     parts.push(
       '<div class="fn-card">' +
-        '<div class="fn-card-head"><h3>' + esc(boardLabel) + '</h3><div class="fn-chips">' + badges + '</div></div>' +
+        '<div class="fn-card-head"><h3><span aria-hidden="true">本期榜单</span><span class="sr-only">' + esc(boardLabel) + '</span></h3><div class="fn-chips">' + badges + '</div></div>' +
         '<p class="fn-note">北京时间 ' + esc(doc.period || st.period) + ' 00:00 · ' + esc(sourceText) + ' · 共 ' + fmtInt(count) + ' 名</p>' +
         '<p class="fn-note fn-note-sub">每期保留前 200 名，归档后名次和分数固定。</p>' +
         '<div class="fn-search"><span class="fn-search-ico" aria-hidden="true">' + ICONS.search + '</span>' +
@@ -5092,6 +5119,29 @@
     if (clear) clear.hidden = !q;
   }
 
+  function updateFortnightPeriodHints() {
+    var track = document.querySelector('#sheet .fn-periods');
+    if (!track || !track.parentNode) return;
+    var wrap = track.parentNode;
+    if (!wrap.classList || !wrap.classList.contains('fn-periods-wrap')) return;
+    var max = track.scrollWidth - track.clientWidth;
+    wrap.classList.toggle('can-right', max - track.scrollLeft > 2);
+    wrap.classList.toggle('can-left', track.scrollLeft > 2);
+  }
+
+  function centerFortnightActivePeriod() {
+    var track = document.querySelector('#sheet .fn-periods');
+    if (!track) return;
+    var active = track.querySelector('.fn-period.active');
+    if (!active) { updateFortnightPeriodHints(); return; }
+    var tr = track.getBoundingClientRect();
+    var ar = active.getBoundingClientRect();
+    var desired = track.scrollLeft + (ar.left - tr.left) - (track.clientWidth - active.offsetWidth) / 2;
+    var max = Math.max(0, track.scrollWidth - track.clientWidth);
+    track.scrollLeft = Math.max(0, Math.min(max, desired));
+    updateFortnightPeriodHints();
+  }
+
   function paintFortnightSheet(opening) {
     if (!fortnightState) return;
     var sh = $('sheet');
@@ -5106,6 +5156,8 @@
       openSheet(html, fortnightState.game, 'fortnight');
       applyFortnightFilter();
     }
+    if (window.requestAnimationFrame) window.requestAnimationFrame(centerFortnightActivePeriod);
+    else setTimeout(centerFortnightActivePeriod, 0);
   }
 
   function loadFortnightData(force) {
@@ -5210,7 +5262,7 @@
         '<div class="account-card">' + avatarSlotHtml(state.user.name, 'avatar-xl') +
         '<div class="who"><b data-no-i18n>' + esc(state.user.name) + '</b><span>已登录 · 三个游戏账号互通</span></div></div>' +
         quotaPanelHtml() +
-        '<div class="sheet-actions">' +
+        '<div class="sheet-actions account-actions">' +
           '<button type="button" class="btn primary small block" data-act="submit-strategy">提交策略</button>' +
           '<button type="button" class="btn ghost small block" data-act="career-self" data-game="' + esc(state.tab || 'carbon') + '">个人主页</button>' +
           '<button type="button" class="btn ghost small block" data-act="go-mine">查看我的策略</button>' +
@@ -5456,17 +5508,18 @@
       tankOptions += '<option value="' + tt.id + '">' + esc(tt.name + ' · ' + tt.maxHp + ' 血') + '</option>';
     }
     var q = quotaInfo();
-    var quotaHtml = quotaPanelHtml();
     var quotaLine = q
       ? ('今天还可以提交 ' + fmtInt(q.remaining) + ' 次 · 10 分钟内最多 2 次 · 北京时间零点重置')
       : '每天最多提交 10 次 · 10 分钟内最多 2 次 · 北京时间零点重置';
+    var quotaHtml = q
+      ? quotaPanelHtml(quotaLine)
+      : '<div class="quota-panel submit-quota-panel"><div class="submit-quota-line">' + esc(quotaLine) + '</div></div>';
     var html =
       '<div class="sheet-head">' +
-        '<div><h2>提交策略</h2><div class="sub">上传到 Carbon League 官网 · 三个游戏共用提交额度</div></div>' +
+        '<div><h2>提交策略</h2><div class="sub">上传到 Carbon League 官网 · 三个游戏共用额度</div></div>' +
         '<button type="button" class="icon-btn sheet-close" data-act="close" aria-label="关闭">' + ICONS.close + '</button>' +
       '</div>' +
       quotaHtml +
-      '<div class="submit-quota-line">' + esc(quotaLine) + '</div>' +
       '<form id="submitForm" class="submit-form" autocomplete="off" novalidate>' +
         '<div class="form-field">' +
           '<label id="submitGameLabel">选择提交的游戏</label>' +
@@ -5490,7 +5543,7 @@
         '<p class="form-hint submit-mr-hint" id="submitMrHint" hidden>入口函数为 agent(observation, configuration)，一次提交参加三个尺寸。</p>' +
         '<label class="submit-public">' +
           '<input type="checkbox" id="submitPublic">' +
-          '<span class="submit-public-copy"><b>公开这份策略源码</b><small>默认不公开。勾选后其他参赛者可下载；可在“我的策略”修改。已下载的副本无法收回。</small></span>' +
+          '<span class="submit-public-copy"><b>公开这份策略源码</b><small>默认不公开，公开后所有人可下载</small></span>' +
         '</label>' +
         '<div class="submit-mode" role="group" aria-label="提交方式">' +
           '<button type="button" class="submit-mode-btn active" data-submit-mode="file" aria-pressed="true">上传文件</button>' +
@@ -6505,6 +6558,7 @@
     var tab = btn.getAttribute('data-tab');
     if (!tab || GAMES.indexOf(tab) < 0 || tab === state.tab) return;
     state.tab = tab;
+    summaryOpen = false;
     resetListQuery();
     saveState();
     renderTabs();
@@ -6570,6 +6624,13 @@
     else if (act === 'mine') enterMine();
     else if (act === 'login') openAccountSheet('login');
     else if (act === 'career') openCareerSheet(state.tab || 'carbon', null, { fromDetail: null });
+  });
+
+  $('summary').addEventListener('click', function (ev) {
+    var toggle = ev.target && ev.target.closest ? ev.target.closest('[data-summary-toggle]') : null;
+    if (!toggle) return;
+    summaryOpen = !summaryOpen;
+    renderSummary();
   });
 
   $('welcome').addEventListener('click', function (ev) {
@@ -6733,6 +6794,14 @@
       fortnightState.query = target.value || '';
       applyFortnightFilter();
     }
+  });
+
+  $('sheet').addEventListener('scroll', function (ev) {
+    var target = ev.target;
+    if (target && target.classList && target.classList.contains('fn-periods')) updateFortnightPeriodHints();
+  }, true);
+  window.addEventListener('resize', function () {
+    if (fortnightState && !$('sheet').hidden) updateFortnightPeriodHints();
   });
 
   window.__handleBack = function () {

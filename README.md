@@ -12,6 +12,7 @@ Carbon League（捕碳、microRTS、坦克混战）的非官方 Android 客户�
 ## 功能
 
 - 三个游戏榜单：捕碳（综合榜 / 轻量榜 / 极速榜）、microRTS、坦克混战
+- 界面布局优化：主界面压缩账号与汇总卡确保首屏露出策略卡；详情页固定底部操作栏；提交与账号弹层紧凑布局与更大触控区域；平板与横屏双列卡片；双周榜期次滑动提示与自动居中
 - 我的策略、公开榜按作者查询、个人主页与生涯数据
 - 双周榜、策略详情、对局记录、管理动作（公开 / 隐藏 / 删除等）
 - 对局回放与战术分析：策略详情新增入口，支持 Carbon / 坦克混战 / microRTS 对局列表筛选与加载更多；Carbon 可内嵌播放官网经典回放，并分析资金走势、关键转折、经济单位统计、行动耗时与关键事件时间线；坦克混战分析名次、车型、击破与存活情况；microRTS 分析胜负、评分变化与双方决策耗时/峰值内存。回放使用原生全屏浮层（Carbon 经典回放由原生固定 CA 抓取后加载，坦克/microRTS 在证书校验通过后加载官网回放页），支持从指定回合切入
@@ -76,7 +77,7 @@ keytool -genkeypair -keystore "$KEYSTORE_PATH" \
 ./build.sh
 ```
 
-输出文件位于 `dist/CarbonBoard-v1.0.27.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
+输出文件位于 `dist/CarbonBoard-v1.0.28.apk`，同时生成固定名称副本 `dist/CarbonBoard.apk`。版本号只需修改 `version.properties`，构建脚本会同步生成 `BuildConfig`、APK 清单版本以及前端资源缓存参数 `?v=<版本>`。发布 GitHub Release 时上传固定名称的 `CarbonBoard.apk`，即可保证上面的最新版固定链接始终指向最新 APK。
 
 可选环境变量：`ANDROID_HOME`（未设置 `ANDROID_SDK_ROOT` 时使用）、`KEY_ALIAS`、`KEY_PASSWORD`（未设置时与 `KEYSTORE_PASSWORD` 相同）。
 
